@@ -217,6 +217,7 @@
     } catch (e) {
       state.loaded = true;
       state.error = 'אין חיבור לגיליון – מה שמוצג אולי לא מעודכן';
+      if (!state.fresh) setTimeout(refresh, 5000); // הטעינה הראשונה נכשלה, מנסים שוב
     }
     refreshing = false; state.syncing = false;
     rerender();
