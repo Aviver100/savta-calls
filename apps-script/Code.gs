@@ -27,11 +27,16 @@ function doPost(e) {
   let body;
   try { body = JSON.parse(e.postData.contents) || {}; } catch (err) { return json_({ ok: false, code: 'bad_request' }); }
 
+  // קריאה לא נועלת, כדי ששמירה איטית לא תתקע את כל מי שרק צופה
+  if (body.action === 'all') {
+    try { return json_({ ok: true, settings: getSettings_(), log: getLog_() }); }
+    catch (err) { return json_({ ok: false, code: 'error', error: String(err && err.message || err) }); }
+  }
+
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(15000);
     switch (body.action) {
-      case 'all': return json_({ ok: true, settings: getSettings_(), log: getLog_() });
       case 'add': addEntry_(body.entry); return json_({ ok: true });
       case 'delete': deleteEntry_(body.id); return json_({ ok: true });
       case 'saveSettings': return json_(saveSettings_(body.settings));
