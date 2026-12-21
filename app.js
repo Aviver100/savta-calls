@@ -23,6 +23,7 @@
   }
   const DEFAULT_SETTINGS = {
     grandmaName: 'סבתא',
+    grandmaPhone: '', // נשמר רק בגיליון: הקוד הזה ציבורי
     people: [],
     schedule: emptySchedule(),
     visitsPerWeek: 2,
@@ -77,6 +78,7 @@
       sch[i] = { call: v.call || '', visit: v.visit || '' };
     }
     out.schedule = sch;
+    out.grandmaPhone = String(out.grandmaPhone || '').trim().slice(0, 20);
     out.visitsPerWeek = Math.max(0, Math.min(7, Number(out.visitsPerWeek) || 0));
     return out;
   }
@@ -265,7 +267,7 @@
         const cur = normalizeSettings((await api('all')).settings);
         const known = new Set(data.base.people.map(p => p.id));
         const joined = cur.people.filter(p => !known.has(p.id));
-        const core = x => JSON.stringify([x.people.filter(p => known.has(p.id)).map(p => [p.id, p.name]), x.schedule, x.visitsPerWeek]);
+        const core = x => JSON.stringify([x.people.filter(p => known.has(p.id)).map(p => [p.id, p.name]), x.schedule, x.visitsPerWeek, x.grandmaPhone]);
         if (core(cur) !== core(data.base)) throw e;
         data.settings.people.push(...joined);
         data.settings.rev = cur.rev;
@@ -778,9 +780,16 @@
     $sheetRoot.querySelector('form').onsubmit = (ev) => { ev.preventDefault(); join(document.getElementById('my-name').value); };
   }
 
+  function shareText(type) {
+    const { grandmaName: g, grandmaPhone: phone } = state.settings;
+    return (type === 'visit' ? 'ביקרתי את ' : 'דיברתי עם ') + g + ', ומה איתכם?'
+      + (phone ? '\nאולי תחייגו גם?\n' + phone : '')
+      + '\n\n' + location.origin + location.pathname;
+  }
+
   function openThanks(type) {
     const g = state.settings.grandmaName;
-    const text = (type === 'visit' ? 'ביקרתי את ' : 'דיברתי עם ') + g + ', ומה איתכם?';
+    const text = shareText(type);
     $sheetRoot.innerHTML = `
       <div class="backdrop" data-close></div>
       <div class="sheet thanks" role="dialog" aria-modal="true" aria-labelledby="thanks-title">
@@ -845,6 +854,10 @@
 
       <section class="card">
         <h2>כללי</h2>
+        <label class="field">
+          <span>הטלפון של ${esc(draft.grandmaName)} (מופיע בשיתוף בוואטסאפ)</span>
+          <input type="tel" id="g-phone" dir="ltr" value="${esc(draft.grandmaPhone)}" maxlength="20" autocomplete="off">
+        </label>
         <div class="field row">
           <span>יעד ביקורים בשבוע</span>
           <div class="stepper">
@@ -902,6 +915,8 @@
 
   function readDraftInputs() {
     if (!draft) return;
+    const phone = document.getElementById('g-phone');
+    if (phone) draft.grandmaPhone = phone.value.trim();
     document.querySelectorAll('.p-name').forEach(el => { draft.people[+el.dataset.i].name = el.value; });
     document.querySelectorAll('select[data-day]').forEach(el => { draft.schedule[el.dataset.day][el.dataset.kind] = el.value; });
   }
