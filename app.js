@@ -9,9 +9,9 @@
   const TYPE_LABEL = { call: 'שיחה', visit: 'ביקור' };
   const TYPE_ICON = { call: '📞', visit: '🏠' };
 
-  const cfg = window.SAVTA_CONFIG || {};
-  const API = new URLSearchParams(location.search).get('api') || cfg.apiUrl || '';
-  const LS = { cache: 'savta.cache.v1', me: 'savta.me', local: 'savta.local.v1' };
+  const LS = { me: 'savta.me', local: 'savta.local.v1' };
+  let db = null;       // מסד הנתונים המשותף של Claude (null = מצב מקומי)
+  let live = false;    // true כשמחוברים למסד המשותף
 
   function emptySchedule() {
     const s = {};
@@ -23,8 +23,6 @@
     people: [],
     schedule: emptySchedule(),
     visitsPerWeek: 2,
-    reminders: false,
-    reminderHour: 19
   };
 
   // ---------- מצב ----------
@@ -34,7 +32,8 @@
     view: 'home',
     weekOffset: 0,
     loaded: false,
-    syncing: false,
+    syncing: true,
+    readOnly: false,
     error: ''
   };
 
@@ -74,7 +73,6 @@
     }
     out.schedule = sch;
     out.visitsPerWeek = Math.max(0, Math.min(7, Number(out.visitsPerWeek) || 0));
-    out.reminderHour = Math.max(6, Math.min(22, Number(out.reminderHour) || 19));
     return out;
   }
 
@@ -82,62 +80,76 @@
   function personName(id) { const p = personById(id); return p ? p.name : ''; }
 
   // ---------- שמירה / סנכרון ----------
-  function saveCache() {
-    try { localStorage.setItem(LS.cache, JSON.stringify({ settings: state.settings, log: state.log })); } catch (e) { /* ignore */ }
+  function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } }
+
+  function cleanEntry(d, id) {
+    return {
+      id: String(id || d.id || ''),
+      ts: String(d.ts || ''),
+      date: String(d.date || ''),
+      type: d.type === 'visit' ? 'visit' : 'call',
+      name: String(d.name || ''),
+      note: String(d.note || '')
+    };
   }
 
-  async function fetchAll() {
-    if (!API) {
-      const raw = localStorage.getItem(LS.local);
-      return raw ? JSON.parse(raw) : { settings: DEFAULT_SETTINGS, log: [] };
+  function rerender() { if (state.view !== 'settings') render(); else renderSyncDot(); }
+
+  async function connect() {
+    try { db = window.claude && window.claude.use ? await window.claude.use('db') : null; } catch (e) { db = null; }
+    if (!db) { // מצב מקומי – לתצוגה מחוץ ל-Claude
+      try {
+        const d = JSON.parse(lsGet(LS.local) || 'null');
+        if (d) { state.settings = normalizeSettings(d.settings); state.log = (d.log || []).map(e => cleanEntry(e)); }
+      } catch (e) { /* ignore */ }
+      state.syncing = false; state.loaded = true;
+      return rerender();
     }
-    const r = await fetch(API + (API.includes('?') ? '&' : '?') + 'action=all&t=' + Date.now(), { redirect: 'follow' });
-    const j = await r.json();
-    if (!j.ok) throw new Error(j.error || 'שגיאה בשרת');
-    return j;
+    live = true;
+    try {
+      const user = await window.claude.use('user');
+      if (user && user.can) { const w = await user.can('data.write'); if (w === false) state.readOnly = true; }
+    } catch (e) { /* ignore */ }
+
+    let gotSettings = false, gotLog = false;
+    const timer = setTimeout(() => { state.error = 'לא מצליח להגיע לנתונים כרגע – מה שמוצג אולי לא מעודכן'; state.syncing = false; rerender(); }, 10000);
+    const done = () => { if (gotSettings && gotLog) { clearTimeout(timer); state.error = ''; state.syncing = false; } };
+    const fail = () => { clearTimeout(timer); state.syncing = false; state.error = 'החיבור לנתונים נותק – רעננו את הדף'; rerender(); };
+
+    db.doc('config/settings').onSnapshot(snap => {
+      state.settings = normalizeSettings(snap.exists ? snap.data() : null);
+      if (!snap.metadata.fromCache) gotSettings = true;
+      state.loaded = true; done(); rerender();
+    }, fail);
+    db.collection('entries').orderBy('date', 'desc').limit(1000).onSnapshot(q => {
+      state.log = q.docs.map(d => cleanEntry(d.data(), d.id));
+      if (!q.metadata.fromCache) gotLog = true;
+      state.loaded = true; done(); rerender();
+    }, fail);
   }
 
   async function send(action, data) {
-    if (!API) {
-      localStorage.setItem(LS.local, JSON.stringify({ settings: state.settings, log: state.log }));
+    if (!live) {
+      lsSet(LS.local, JSON.stringify({ settings: state.settings, log: state.log }));
       return;
     }
-    const r = await fetch(API, { method: 'POST', body: JSON.stringify(Object.assign({ action }, data)), redirect: 'follow' });
-    const j = await r.json();
-    if (!j.ok) throw new Error(j.error || 'שגיאה בשרת');
-  }
-
-  async function refresh(silent) {
-    state.syncing = true; renderSyncDot();
-    try {
-      const d = await fetchAll();
-      state.settings = normalizeSettings(d.settings);
-      state.log = Array.isArray(d.log) ? d.log : [];
-      state.error = '';
-      state.loaded = true;
-      saveCache();
-    } catch (e) {
-      state.error = 'אין חיבור לגיליון – מוצגים נתונים אחרונים שנשמרו';
-      if (!silent) toast('לא הצלחתי להתחבר. נסו שוב בעוד רגע.');
-    } finally {
-      state.syncing = false;
-      state.loaded = true;
-      if (state.view !== 'settings') render(); else renderSyncDot();
-    }
+    if (action === 'add') await db.collection('entries').doc(data.entry.id).set(data.entry);
+    else if (action === 'delete') await db.collection('entries').doc(data.id).delete();
+    else if (action === 'saveSettings') await db.doc('config/settings').set(data.settings);
   }
 
   async function mutate(action, data, applyLocal, rollback, okMsg) {
+    if (state.readOnly) { toast('אין לך הרשאת עריכה – בקשו מבעל הדף להזמין אתכם כעורכים'); return; }
     applyLocal();
-    saveCache();
     render();
     try {
       await send(action, data);
       if (okMsg) toast(okMsg);
     } catch (e) {
       rollback();
-      saveCache();
       render();
-      toast('השמירה נכשלה – בדקו חיבור ונסו שוב');
+      toast(e && e.code === 'invalid_argument' ? 'אין לך הרשאת עריכה בדף הזה' : 'השמירה נכשלה – בדקו חיבור ונסו שוב');
     }
   }
 
@@ -228,17 +240,18 @@
     const w = weekInfo(state.weekOffset);
     const st = weekStatus(w);
     const today = dayInfo(new Date());
-    const noPeople = !s.people.length;
+    const noPeople = state.loaded && !state.syncing && !s.people.length;
 
     const last = state.log.slice().sort((a, b) => (b.date + b.ts).localeCompare(a.date + a.ts))[0];
 
     $app.innerHTML = `
       ${header('מי דיבר עם ' + esc(s.grandmaName), `
         <div class="top-actions">
-          <button class="icon-btn" data-act="refresh" aria-label="רענון">↻</button>
           <button class="icon-btn" data-act="settings" aria-label="הגדרות">⚙︎</button>
         </div>`)}
-      ${!API ? `<div class="demo">מצב הדגמה: הנתונים נשמרים רק במכשיר הזה. <a href="#" data-act="settings">איך מחברים לגיליון?</a></div>` : ''}
+      ${!live && state.loaded ? `<div class="demo">מצב מקומי: הנתונים נשמרים רק במכשיר הזה. פתחו את הדף דרך Claude כדי שכל המשפחה תראה אותם.</div>` : ''}
+      ${state.readOnly ? `<div class="demo">אפשר לצפות, אבל כדי לסמן צריך הרשאת עריכה – בקשו מבעל הדף להזמין אתכם.</div>` : ''}
+      ${!state.loaded ? `<div class="demo">טוען נתונים…</div>` : ''}
       ${state.error ? `<div class="demo err">${esc(state.error)}</div>` : ''}
 
       ${noPeople ? `
@@ -395,7 +408,7 @@
     const s = state.settings;
     const date = dateStr || todayStr();
     const sch = s.schedule[parseYmd(date).getDay()] || {};
-    const me = localStorage.getItem(LS.me);
+    const me = lsGet(LS.me);
     let selected = s.people.find(p => p.name === me) ? me : (personName(type === 'visit' ? sch.visit : sch.call) || (s.people[0] && s.people[0].name) || '');
     const sheet = { type, date, name: selected, note: '' };
 
@@ -449,7 +462,7 @@
       if (t.hasAttribute('data-save')) {
         keepNote();
         if (!sheet.name) return;
-        localStorage.setItem(LS.me, sheet.name);
+        lsSet(LS.me, sheet.name);
         const entry = { id: uid(), ts: new Date().toISOString(), date: sheet.date, type: sheet.type, name: sheet.name, note: sheet.note.trim() };
         closeSheet();
         mutate('add', { entry },
@@ -535,7 +548,6 @@
           ${draft.people.map((p, i) => `
             <li>
               <input type="text" class="p-name" data-i="${i}" value="${esc(p.name)}" placeholder="שם" maxlength="40">
-              <input type="email" class="p-email" data-i="${i}" value="${esc(p.email || '')}" placeholder="מייל לתזכורות (לא חובה)" dir="ltr">
               <button class="del" data-act="del-person" data-i="${i}" aria-label="הסרה">×</button>
             </li>`).join('')}
         </ul>
@@ -561,22 +573,9 @@
       </section>
 
       <section class="card">
-        <h2>תזכורות במייל</h2>
-        <label class="switch-row">
-          <span>שליחת תזכורת אם עוד לא דיברו איתה</span>
-          <input type="checkbox" id="rem" ${draft.reminders ? 'checked' : ''} ${API ? '' : 'disabled'}>
-        </label>
-        <label class="field row">
-          <span>באיזו שעה?</span>
-          <select id="rem-hour">${Array.from({ length: 17 }, (_, k) => k + 6).map(h => `<option value="${h}" ${h === draft.reminderHour ? 'selected' : ''}>${pad(h)}:00</option>`).join('')}</select>
-        </label>
-        <p class="muted">התזכורת נשלחת לתורן של היום (או לכולם אם לא נקבע תורן). מיום חמישי, אם חסרים ביקורים, נשלחת תזכורת לכולם. ${API ? '' : '<br><b>זמין אחרי חיבור לגיליון.</b>'}</p>
-      </section>
-
-      <section class="card">
-        <h2>חיבור לגוגל שיטס</h2>
-        ${API ? `<p class="ok-t">✓ מחובר לגיליון</p>` : `
-          <p class="muted">כרגע הנתונים נשמרים רק במכשיר הזה. כדי שכל המשפחה תראה את אותם נתונים, מחברים את האפליקציה לגיליון לפי ההוראות בקובץ README שבמאגר, ומדביקים את הכתובת בקובץ config.js.</p>`}
+        <h2>שיתוף עם המשפחה</h2>
+        <p class="muted">${live ? 'הנתונים משותפים ומתעדכנים אצל כולם בזמן אמת.' : 'כרגע הנתונים נשמרים רק במכשיר הזה.'}
+        כדי שכל אחד יוכל לסמן, בעל הדף לוחץ על <b>Share</b> ומזמין את בני המשפחה במייל עם הרשאת עריכה (Editor). צפייה בלבד לא מאפשרת לסמן.</p>
       </section>
 
       <div class="save-bar">
@@ -590,21 +589,17 @@
     if (!draft) return;
     const g = document.getElementById('gname'); if (g) draft.grandmaName = g.value.trim() || 'סבתא';
     document.querySelectorAll('.p-name').forEach(el => { draft.people[+el.dataset.i].name = el.value; });
-    document.querySelectorAll('.p-email').forEach(el => { draft.people[+el.dataset.i].email = el.value.trim(); });
     document.querySelectorAll('select[data-day]').forEach(el => { draft.schedule[el.dataset.day][el.dataset.kind] = el.value; });
-    const r = document.getElementById('rem'); if (r) draft.reminders = r.checked;
-    const h = document.getElementById('rem-hour'); if (h) draft.reminderHour = +h.value;
   }
 
   function saveSettings() {
     readDraftInputs();
-    draft.people = draft.people.map(p => ({ id: p.id, name: p.name.trim(), email: (p.email || '').trim() })).filter(p => p.name);
+    draft.people = draft.people.map(p => ({ id: p.id, name: p.name.trim() })).filter(p => p.name);
     const ids = new Set(draft.people.map(p => p.id));
     for (let i = 0; i < 7; i++) {
       if (!ids.has(draft.schedule[i].call)) draft.schedule[i].call = '';
       if (!ids.has(draft.schedule[i].visit)) draft.schedule[i].visit = '';
     }
-    draft.pageUrl = location.origin + location.pathname;
     const next = normalizeSettings(draft);
     const prev = state.settings;
     draft = null;
@@ -625,27 +620,26 @@
     switch (act) {
       case 'settings': draft = null; state.view = 'settings'; render(); window.scrollTo(0, 0); break;
       case 'back': draft = null; state.view = 'home'; render(); window.scrollTo(0, 0); break;
-      case 'refresh': refresh(); break;
       case 'week-prev': state.weekOffset--; render(); break;
       case 'week-next': if (state.weekOffset < 0) { state.weekOffset++; render(); } break;
       case 'log': openLogSheet(t.dataset.type); break;
       case 'day': openDaySheet(t.dataset.date); break;
       case 'delete': {
         const e = state.log.find(x => x.id === t.dataset.id);
-        if (!e || !confirm('למחוק את הרישום של ' + e.name + '?')) return;
-        mutate('delete', { id: e.id },
+        if (!e) return;
+        askConfirm('למחוק את הרישום של ' + e.name + '?', 'מחיקה').then(ok => ok && mutate('delete', { id: e.id },
           () => { state.log = state.log.filter(x => x.id !== e.id); },
           () => { state.log.push(e); },
-          'נמחק');
+          'נמחק'));
         break;
       }
       case 'vpw': readDraftInputs(); draft.visitsPerWeek = Math.max(0, Math.min(7, draft.visitsPerWeek + Number(t.dataset.d))); renderSettings(); break;
       case 'del-person': {
         readDraftInputs();
         const p = draft.people[+t.dataset.i];
-        if (p && p.name && !confirm('להסיר את ' + p.name + '? (הרישומים הקודמים שלו/ה יישארו)')) return;
-        draft.people.splice(+t.dataset.i, 1);
-        renderSettings();
+        const go = () => { draft.people.splice(draft.people.indexOf(p), 1); renderSettings(); };
+        if (p && p.name) askConfirm('להסיר את ' + p.name + '? הרישומים הקודמים יישארו.', 'הסרה').then(ok => ok && go());
+        else go();
         break;
       }
       case 'auto-rotate': {
@@ -670,7 +664,7 @@
     const name = inp.value.trim();
     if (!name) return;
     if (draft.people.some(p => p.name.trim() === name)) { toast('השם כבר ברשימה'); return; }
-    draft.people.push({ id: uid(), name, email: '' });
+    draft.people.push({ id: uid(), name });
     renderSettings();
     const ni = document.getElementById('new-person'); if (ni) ni.focus();
   });
@@ -680,7 +674,6 @@
   });
 
   document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeSheet(); });
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && state.view === 'home') refresh(true); });
 
   // ---------- toast ----------
   let toastTimer;
@@ -692,11 +685,43 @@
     toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
   }
 
+  // ---------- חלון אישור (confirm לא זמין בתוך Claude) ----------
+  function askConfirm(text, okLabel) {
+    return new Promise(resolve => {
+      $sheetRoot.innerHTML = `
+        <div class="backdrop" data-close></div>
+        <div class="sheet" role="alertdialog" aria-modal="true">
+          <div class="grab"></div>
+          <h2>${esc(text)}</h2>
+          <div class="sheet-actions">
+            <button class="btn ghost" data-close>ביטול</button>
+            <button class="btn danger" data-ok>${esc(okLabel)}</button>
+          </div>
+        </div>`;
+      requestAnimationFrame(() => $sheetRoot.classList.add('open'));
+      $sheetRoot.onchange = null;
+      $sheetRoot.onclick = (ev) => {
+        const t = ev.target.closest('button, [data-close]');
+        if (!t) return;
+        closeSheet();
+        resolve(t.hasAttribute('data-ok'));
+      };
+    });
+  }
+
+  // ---------- שמירת מצב בזמן עדכון גרסה ----------
+  const hot = window.claude && window.claude.hot;
+  if (hot && hot.snapshot) hot.snapshot(() => {
+    if (state.view === 'settings') readDraftInputs();
+    return { view: state.view, draft: draft, weekOffset: state.weekOffset };
+  });
+
   // ---------- התחלה ----------
-  try {
-    const cached = JSON.parse(localStorage.getItem(API ? LS.cache : LS.local) || 'null');
-    if (cached) { state.settings = normalizeSettings(cached.settings); state.log = cached.log || []; state.loaded = true; }
-  } catch (e) { /* ignore */ }
-  render();
-  refresh(true);
+  function start(saved) {
+    if (saved && saved.view === 'settings' && saved.draft) { state.view = 'settings'; draft = saved.draft; }
+    if (saved && typeof saved.weekOffset === 'number') state.weekOffset = saved.weekOffset;
+    render();
+    connect();
+  }
+  if (hot && hot.ready) hot.ready(start); else start((hot && hot.data) || {});
 })();
