@@ -27,6 +27,7 @@
     people: [],
     schedule: emptySchedule(),
     visitsPerWeek: 2,
+    plans: [], // ביקורים מתוכננים: {id, date, time, note, by, going: [{id, name}], alts: הצעות ליום אחר}, מי שתכנן ראשון ב-going
   };
 
   // ---------- מצב ----------
@@ -78,6 +79,16 @@
       sch[i] = { call: v.call || '', visit: v.visit || '' };
     }
     out.schedule = sch;
+    out.plans = (Array.isArray(out.plans) ? out.plans : [])
+      .filter(p => p && p.id && /^\d{4}-\d{2}-\d{2}$/.test(p.date) && Array.isArray(p.going))
+      .map(p => ({
+        id: String(p.id), date: p.date, time: /^\d{2}:\d{2}$/.test(p.time) ? p.time : '', note: String(p.note || '').slice(0, 200),
+        by: { id: String((p.by && p.by.id) || ''), name: String((p.by && p.by.name) || '') },
+        going: p.going.filter(g => g && g.name).map(g => ({ id: String(g.id || ''), name: String(g.name) })),
+        alts: (Array.isArray(p.alts) ? p.alts : [])
+          .filter(a => a && a.id && a.by && a.by.name && /^\d{4}-\d{2}-\d{2}$/.test(a.date))
+          .map(a => ({ id: String(a.id), date: a.date, time: /^\d{2}:\d{2}$/.test(a.time) ? a.time : '', by: { id: String(a.by.id || ''), name: String(a.by.name) } }))
+      }));
     out.grandmaPhone = String(out.grandmaPhone || '').trim().slice(0, 20);
     out.visitsPerWeek = Math.max(0, Math.min(7, Number(out.visitsPerWeek) || 0));
     return out;
@@ -270,6 +281,7 @@
         const core = x => JSON.stringify([x.people.filter(p => known.has(p.id)).map(p => [p.id, p.name]), x.schedule, x.visitsPerWeek, x.grandmaPhone]);
         if (core(cur) !== core(data.base)) throw e;
         data.settings.people.push(...joined);
+        data.settings.plans = cur.plans; // תכנונים לא נערכים במסך ההגדרות
         data.settings.rev = cur.rev;
         j = await api(action, { settings: data.settings });
       }
@@ -327,7 +339,7 @@
     return {
       date: d, ds, isToday: ds === today, isPast: ds < today,
       calls, visits, callStatus,
-      plannedCaller: personName(sch.call), plannedVisitor: personName(sch.visit)
+      plannedCaller: personName(sch.call), plannedVisitor: goingOn(ds) || personName(sch.visit)
     };
   }
 
@@ -507,6 +519,8 @@
         </div>
       </section>` : ''}
 
+      ${state.loaded ? renderPlans() : ''}
+
       ${renderHistory()}
 
       <footer class="foot">נבנה באהבה למשפחה 💛</footer>
@@ -531,6 +545,235 @@
         <span class="who ${callers.length ? '' : 'planned'}">${esc(who) || '&nbsp;'}</span>
         ${visitMark}
       </button>`;
+  }
+
+  // ---------- תכנון ביקורים ----------
+  function samePerson(a, b) { return !!a && !!b && ((!!a.id && a.id === b.id) || nameKey(a.name) === nameKey(b.name)); }
+  function goingNames(p) { return p.going.map(g => personName(g.id) || g.name); }
+  function goingOn(ds) {
+    return [...new Set(state.settings.plans.filter(p => p.date === ds).flatMap(goingNames))].join(', ');
+  }
+  function upcomingPlans() {
+    return state.settings.plans.filter(p => p.date >= todayStr())
+      .sort((a, b) => (a.date + (a.time || '99')).localeCompare(b.date + (b.time || '99')));
+  }
+  function planWhen(p) {
+    const d = parseYmd(p.date);
+    return 'יום ' + DAYS[d.getDay()] + ', ' + d.getDate() + ' ב' + MONTHS[d.getMonth()] + (p.time ? ' בשעה ' + p.time : '');
+  }
+  function altBy(a) { return personName(a.by.id) || a.by.name; }
+  function openAlts(p) { return p.alts.filter(a => a.date >= todayStr()); }
+  function planShareUrl(p) {
+    const text = '🏠 מתכננים ביקור אצל ' + state.settings.grandmaName + '\n' + planWhen(p)
+      + (p.note ? '\n' + p.note : '')
+      + '\nמגיעים: ' + goingNames(p).join(', ')
+      + openAlts(p).map(a => '\nהוצע גם: ' + planWhen(a) + ' (' + altBy(a) + ')').join('')
+      + '\nמי מצטרף?\n\n' + location.origin + location.pathname;
+    return 'https://wa.me/?text=' + encodeURIComponent(text);
+  }
+
+  let planBusy = '';
+  function renderPlans() {
+    const plans = upcomingPlans();
+    return `
+      <section class="card">
+        <h2>ביקורים מתוכננים</h2>
+        ${plans.length ? `<ul class="plans">${plans.map(p => {
+          const joined = p.going.some(g => samePerson(g, me()));
+          const mine = samePerson(p.by, me());
+          const busy = planBusy ? 'disabled' : '';
+          return `
+          <li>
+            <div class="plan-top">
+              <b>${esc(planWhen(p))}</b>
+              ${mine && !state.readOnly ? `<button class="del" data-act="plan-del" data-id="${esc(p.id)}" aria-label="ביטול הביקור שתכננתי" ${busy}>×</button>` : ''}
+            </div>
+            ${p.note ? `<div class="h-note">${esc(p.note)}</div>` : ''}
+            <div class="plan-going">מגיעים (${p.going.length}): <b>${esc(goingNames(p).join(', '))}</b></div>
+            ${openAlts(p).map(a => `
+              <div class="plan-alt">
+                <span>💡 ${esc(altBy(a))} מציע/ה: <b>${esc(planWhen(a))}</b></span>
+                ${mine && !state.readOnly ? `<button class="btn sm primary" data-act="alt-accept" data-id="${esc(p.id)}" data-alt="${esc(a.id)}" ${busy}>לעבור ליום הזה</button>` : ''}
+                ${samePerson(a.by, me()) && !state.readOnly ? `<button class="del" data-act="alt-del" data-id="${esc(p.id)}" data-alt="${esc(a.id)}" aria-label="הסרת ההצעה שלי" ${busy}>×</button>` : ''}
+              </div>`).join('')}
+            <div class="plan-actions">
+              ${mine || state.readOnly ? '' : `<button class="btn sm ${joined ? 'ghost' : 'visit'}" data-act="${joined ? 'plan-leave' : 'plan-join'}" data-id="${esc(p.id)}" ${busy}>${planBusy === p.id ? 'שומר…' : joined ? 'ביטול הגעה' : 'אני רוצה להצטרף'}</button>`}
+              <a class="btn sm whatsapp" href="${esc(planShareUrl(p))}" target="_blank" rel="noopener">שיתוף בוואטסאפ</a>
+            </div>
+            ${mine || state.readOnly ? '' : `<div class="plan-actions">
+              <button class="btn sm ghost" data-act="plan-other" data-id="${esc(p.id)}" ${busy}>אבקר ביום אחר</button>
+              <button class="btn sm ghost" data-act="plan-suggest" data-id="${esc(p.id)}" ${busy}>להציע יום אחר</button>
+            </div>`}
+          </li>`;
+        }).join('')}</ul>` : '<p class="muted">עוד לא תוכנן ביקור. מתכננים, ומי שרוצה מצטרף.</p>'}
+        ${state.readOnly ? '' : '<button class="btn primary wide" data-act="plan-new">+ תכנון ביקור</button>'}
+      </section>`;
+  }
+
+  /** משנה את התכנונים על בסיס הגרסה העדכנית בגיליון. change מחזיר הודעת שגיאה אם אי אפשר. */
+  async function changePlans(planId, change, okMsg) {
+    if (planBusy) return false;
+    if (state.readOnly) { toast('אין לך הרשאת עריכה'); return false; }
+    planBusy = planId;
+    pending++; mutSeq++;
+    rerender();
+    let ok = false;
+    try {
+      for (let attempt = 0; ; attempt++) {
+        const cur = mode === 'api' ? normalizeSettings((await api('all')).settings) : clone(state.settings);
+        const problem = change(cur.plans);
+        if (problem) { state.settings = cur; toast(problem); break; }
+        const old = ymd(addDays(new Date(), -30)); // תכנונים שעברו מזמן לא נשמרים
+        cur.plans = cur.plans.filter(p => p.date >= old);
+        const prev = state.settings;
+        state.settings = cur;
+        try {
+          await send('saveSettings', { settings: cur });
+        } catch (e) {
+          if (state.settings === cur) state.settings = prev;
+          if (e && e.code === 'conflict' && attempt < 4) continue;
+          throw e;
+        }
+        ok = true;
+        if (okMsg) toast(okMsg);
+        break;
+      }
+    } catch (e) {
+      toast('השמירה נכשלה – נסו שוב');
+    } finally {
+      planBusy = ''; pending--;
+      rerender();
+    }
+    return ok;
+  }
+
+  const PLAN_GONE = 'הביקור הזה כבר בוטל';
+  function joinPlan(id) {
+    if (!me()) return openNameSheet(() => joinPlan(id));
+    const m = { id: me().id, name: me().name };
+    return changePlans(id, plans => {
+      const p = plans.find(x => x.id === id);
+      if (!p) return PLAN_GONE;
+      if (!p.going.some(g => samePerson(g, m))) p.going.push(m);
+    }, 'הצטרפת לביקור 💛');
+  }
+  function leavePlan(id) {
+    const m = me();
+    return changePlans(id, plans => {
+      const p = plans.find(x => x.id === id);
+      if (!p) return PLAN_GONE;
+      p.going = p.going.filter(g => !samePerson(g, m));
+    }, 'ההגעה בוטלה');
+  }
+  async function cancelPlan(id) {
+    const p = state.settings.plans.find(x => x.id === id);
+    if (!p || !samePerson(p.by, me())) return;
+    if (!await askConfirm('לבטל את הביקור ב' + planWhen(p) + '?', 'ביטול הביקור')) return;
+    changePlans(id, plans => {
+      const i = plans.findIndex(x => x.id === id);
+      if (i >= 0) plans.splice(i, 1);
+    }, 'הביקור בוטל');
+  }
+
+  function removeAlt(id, altId) {
+    return changePlans(id, plans => {
+      const p = plans.find(x => x.id === id);
+      if (p) p.alts = p.alts.filter(a => a.id !== altId);
+    }, 'ההצעה הוסרה');
+  }
+  async function acceptAlt(id, altId) {
+    const p = state.settings.plans.find(x => x.id === id);
+    const alt = p && p.alts.find(a => a.id === altId);
+    if (!alt || !samePerson(p.by, me())) return;
+    if (!await askConfirm('להעביר את הביקור ל' + planWhen(alt) + '? כל מי שהצטרף יישאר ברשימה.', 'להעביר')) return;
+    let moved = null;
+    const ok = await changePlans(id, plans => {
+      const x = plans.find(y => y.id === id);
+      const a = x && x.alts.find(y => y.id === altId);
+      if (!a) return 'ההצעה הזאת כבר לא קיימת';
+      x.date = a.date; x.time = a.time || x.time;
+      x.alts = x.alts.filter(y => y.id !== altId);
+      if (!x.going.some(g => samePerson(g, a.by))) x.going.push(a.by);
+      moved = x;
+    }, '');
+    if (!ok) return;
+    if ($sheetRoot.classList.contains('open')) toast('הביקור עבר ליום אחר');
+    else openPlanSaved(moved, 'הביקור עבר ליום אחר');
+  }
+
+  /** kind: 'new' תכנון חדש, 'other' אבקר ביום אחר, 'suggest' הצעת יום אחר לתכנון קיים (fromId) */
+  function openPlanSheet(kind = 'new', fromId = '') {
+    if (!me()) return openNameSheet(() => openPlanSheet(kind, fromId));
+    const from = state.settings.plans.find(p => p.id === fromId);
+    if (kind !== 'new' && !from) { toast(PLAN_GONE); return; }
+    const suggest = kind === 'suggest';
+    const title = suggest ? '💡 להציע יום אחר' : kind === 'other' ? '🏠 אבקר ביום אחר' : '🏠 תכנון ביקור';
+    const firstDate = ymd(addDays(from ? parseYmd(from.date) : new Date(), 1));
+    $sheetRoot.innerHTML = `
+      <div class="backdrop" data-close></div>
+      <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="plan-title">
+        <div class="grab"></div>
+        <h2 id="plan-title">${title}</h2>
+        ${from ? `<p class="muted">${suggest ? 'במקום' : 'הביקור הקיים'}: ${esc(planWhen(from))}</p>` : ''}
+        <form>
+          <div class="plan-when">
+            <label class="field"><span>תאריך</span><input type="date" id="plan-date" min="${todayStr()}" value="${firstDate}" required></label>
+            <label class="field"><span>שעה (לא חובה)</span><input type="time" id="plan-time"></label>
+          </div>
+          ${suggest ? '' : `<label class="field"><span>הערה (לא חובה)</span><input type="text" id="plan-note" maxlength="200" placeholder="למשל: מביאים עוגה"></label>`}
+          <div class="sheet-actions">
+            <button type="button" class="btn ghost" data-close>ביטול</button>
+            <button type="submit" class="btn primary">שמירה ✓</button>
+          </div>
+        </form>
+      </div>`;
+    revealSheet();
+    $sheetRoot.onchange = null;
+    $sheetRoot.onclick = (ev) => { if (ev.target.closest('[data-close]')) closeSheet(); };
+    $sheetRoot.querySelector('form').onsubmit = async (ev) => {
+      ev.preventDefault();
+      const val = id => document.getElementById(id).value.trim();
+      if (!val('plan-date') || val('plan-date') < todayStr()) { toast('בחרו תאריך מהיום והלאה'); return; }
+      if (planBusy) { toast('עוד רגע, שומר שינוי קודם'); return; }
+      const m = { id: me().id, name: me().name };
+      const id = uid(), date = val('plan-date'), time = val('plan-time').slice(0, 5);
+      if (suggest && date === from.date && (!time || time === from.time)) { toast('זה המועד הקיים. בחרו יום או שעה אחרים'); return; }
+      const plan = suggest ? null : { id, date, time, note: val('plan-note'), by: m, going: [m], alts: [] };
+      let saved = plan;
+      const btn = $sheetRoot.querySelector('[type=submit]');
+      btn.disabled = true; btn.textContent = 'שומר…';
+      const ok = await changePlans(suggest ? fromId : id, plans => {
+        const src = plans.find(x => x.id === fromId);
+        if (suggest) {
+          if (!src) return PLAN_GONE;
+          if (!src.alts.some(a => a.date === date && a.time === time)) src.alts.push({ id, date, time, by: m });
+          saved = src;
+          return;
+        }
+        // מי שמבקר ביום אחר יורד מהביקור המקורי
+        if (src) src.going = src.going.filter(g => !samePerson(g, m));
+        plans.push(plan);
+      }, '');
+      const stillHere = $sheetRoot.contains(btn) && $sheetRoot.classList.contains('open');
+      if (ok && stillHere) openPlanSaved(saved, suggest ? 'ההצעה נוספה' : 'הביקור נקבע');
+      else if (ok) toast(suggest ? 'ההצעה נוספה 💛' : 'הביקור נקבע 💛');
+      else if (stillHere) { btn.disabled = false; btn.textContent = 'שמירה ✓'; }
+    };
+  }
+
+  function openPlanSaved(plan, title) {
+    $sheetRoot.innerHTML = `
+      <div class="backdrop" data-close></div>
+      <div class="sheet thanks" role="dialog" aria-modal="true" aria-labelledby="saved-title">
+        <div class="grab"></div>
+        <div class="big-heart" aria-hidden="true">🏠</div>
+        <h2 id="saved-title">${title}</h2>
+        <p class="muted">${esc(planWhen(plan))}</p>
+        <a class="btn whatsapp" href="${esc(planShareUrl(plan))}" target="_blank" rel="noopener">שיתוף בוואטסאפ</a>
+        <button class="btn ghost" data-close>סגירה</button>
+      </div>`;
+    revealSheet();
+    $sheetRoot.onclick = (ev) => { if (ev.target.closest('[data-close]')) closeSheet(); };
   }
 
   // מוחקים רק רישומים שנרשמו בשם שלי
@@ -981,6 +1224,14 @@
       case 'log': openLogSheet(t.dataset.type); break;
       case 'day': openDaySheet(t.dataset.date); break;
       case 'delete': deleteEntry(t.dataset.id); break;
+      case 'plan-new': openPlanSheet(); break;
+      case 'plan-other': openPlanSheet('other', t.dataset.id); break;
+      case 'plan-suggest': openPlanSheet('suggest', t.dataset.id); break;
+      case 'alt-accept': acceptAlt(t.dataset.id, t.dataset.alt); break;
+      case 'alt-del': removeAlt(t.dataset.id, t.dataset.alt); break;
+      case 'plan-join': joinPlan(t.dataset.id); break;
+      case 'plan-leave': leavePlan(t.dataset.id); break;
+      case 'plan-del': cancelPlan(t.dataset.id); break;
       case 'vpw': readDraftInputs(); draft.visitsPerWeek = Math.max(0, Math.min(7, draft.visitsPerWeek + Number(t.dataset.d))); renderSettings(); break;
       case 'del-person': {
         readDraftInputs();

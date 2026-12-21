@@ -324,3 +324,16 @@ textarea { resize: none; margin-bottom: 16px; }
 .col-track { height: 90px; display: flex; align-items: flex-end; justify-content: center; border-bottom: 1px solid var(--line); margin: 4px 0; }
 .col-track i { width: 22px; background: var(--good); border-radius: 4px 4px 0 0; }
 .col span { font-size: .85rem; color: #6B6159; }
+
+/* ---------- plans ---------- */
+.plans { list-style: none; padding: 0; margin: 0 0 12px; }
+.plans li { padding: 12px 0; border-bottom: 1px solid var(--line); display: grid; gap: 8px; }
+.plan-top { display: flex; justify-content: space-between; align-items: center; min-height: 32px; }
+.plan-going { font-size: .92rem; overflow-wrap: anywhere; }
+.plan-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.plan-actions .btn { flex: 1; text-align: center; text-decoration: none; box-shadow: none; white-space: nowrap; }
+.plan-when { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.plan-when input { min-width: 0; }
+.btn.wide { width: 100%; }
+.plan-alt { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; background: var(--bg); border-radius: 12px; padding: 8px 10px; font-size: .92rem; }
+.plan-alt > span { flex: 1 1 60%; }
