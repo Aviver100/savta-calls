@@ -9,12 +9,11 @@
   const TYPE_LABEL = { call: 'שיחה', visit: 'ביקור' };
   const TYPE_ICON = { call: '📞', visit: '🏠' };
 
-  const LS = { me: 'savta.me', local: 'savta.local.v1', key: 'savta.key', cache: 'savta.cache.v1' };
+  const LS = { me: 'savta.me', local: 'savta.local.v1', cache: 'savta.cache.v1' };
   const API = (window.SAVTA_CONFIG && window.SAVTA_CONFIG.apiUrl) || ''; // Google Apps Script
   let db = null;       // מסד הנתונים המשותף של Claude, כשרצים כ-Artifact
   let mode = 'local';  // 'db' = Claude, 'api' = Google Sheets, 'local' = רק במכשיר הזה
   let live = false;    // true כשהנתונים משותפים (db או api)
-  let familyKey = '';  // קוד המשפחה, מגיע מהקישור (#k=...)
   let pending = 0, mutSeq = 0; // שמירות בדרך, כדי שרענון לא ידרוס אותן
 
   function emptySchedule() {
@@ -39,7 +38,6 @@
     syncing: true,
     readOnly: false,
     fresh: false,    // ההגדרות הגיעו מהשרת, ומותר לערוך אותן
-    needKey: false,
     error: ''
   };
 
@@ -137,23 +135,12 @@
   }
 
   // ---------- Google Sheets ----------
-  function readKeyFromLink() {
-    const m = location.hash.match(/^#k=([\w-]+)/);
-    if (!m) return false;
-    familyKey = m[1];
-    lsSet(LS.key, familyKey);
-    history.replaceState(null, '', location.pathname + location.search);
-    return true;
-  }
-
   function connectApi() {
     live = true; mode = 'api';
-    if (!readKeyFromLink()) familyKey = lsGet(LS.key) || '';
-    window.addEventListener('hashchange', () => { if (readKeyFromLink()) refresh(); });
     document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
     setInterval(() => { if (!document.hidden) refresh(); }, 60000);
     try {
-      const c = familyKey && JSON.parse(lsGet(LS.cache) || 'null');
+      const c = JSON.parse(lsGet(LS.cache) || 'null');
       if (c) { state.settings = normalizeSettings(c.settings); state.log = c.log.map(e => cleanEntry(e)); state.loaded = true; rerender(); }
     } catch (e) { /* ignore */ }
     return refresh();
@@ -164,7 +151,7 @@
     const timer = setTimeout(() => ctl.abort(), 30000);
     try {
       // גוף טקסט רגיל: Apps Script לא תומך בבקשות CORS מקדימות
-      const r = await fetch(API, { method: 'POST', body: JSON.stringify(Object.assign({ action, key: familyKey }, data)), signal: ctl.signal });
+      const r = await fetch(API, { method: 'POST', body: JSON.stringify(Object.assign({ action }, data)), signal: ctl.signal });
       const j = await r.json();
       if (!j.ok) { const err = new Error(j.error || j.code); err.code = j.code; throw err; }
       return j;
@@ -174,9 +161,8 @@
   let refreshing = false;
   async function refresh() {
     if (refreshing || pending) return;
-    if (!familyKey) { state.needKey = true; state.syncing = false; return rerender(); }
     refreshing = true;
-    const seq = mutSeq, usedKey = familyKey;
+    const seq = mutSeq;
     state.syncing = true; renderSyncDot();
     try {
       const j = await api('all');
@@ -186,18 +172,13 @@
         state.fresh = true;
         lsSet(LS.cache, JSON.stringify({ settings: state.settings, log: state.log }));
       }
-      state.needKey = false; state.error = ''; state.loaded = true;
+      state.error = ''; state.loaded = true;
     } catch (e) {
-      if (e && e.code === 'auth') {
-        if (usedKey === familyKey) { state.needKey = true; state.fresh = false; }
-      } else {
-        state.loaded = true;
-        state.error = 'אין חיבור לגיליון – מה שמוצג אולי לא מעודכן';
-      }
+      state.loaded = true;
+      state.error = 'אין חיבור לגיליון – מה שמוצג אולי לא מעודכן';
     }
     refreshing = false; state.syncing = false;
     rerender();
-    if (usedKey !== familyKey) refresh();
   }
 
   async function send(action, data) {
@@ -327,25 +308,7 @@
     if (el) el.className = 'sync-dot' + (state.syncing ? ' on' : '') + (state.error ? ' err' : '');
   }
 
-  function renderKeyPrompt() {
-    $app.innerHTML = `
-      ${header('מי דיבר עם סבתא', '')}
-      <section class="card onboard">
-        <h2>צריך את הקישור המשפחתי</h2>
-        <p>פותחים את הקישור המלא שקיבלתם מהמשפחה, או מדביקים אותו כאן. עושים את זה פעם אחת בכל מכשיר.</p>
-        <form class="add-person" data-form="family-key">
-          <input type="text" id="family-key" dir="ltr" autocomplete="off" aria-label="קישור או קוד משפחה" placeholder="קישור או קוד">
-          <button class="btn primary sm" type="submit">כניסה</button>
-        </form>
-        ${familyKey ? '<p class="warn-t">הקוד לא נכון. בדקו שהעתקתם את כל הקישור.</p>' : ''}
-      </section>`;
-  }
-
   function renderHome() {
-    if (state.needKey) {
-      if (!document.getElementById('family-key') || !document.getElementById('family-key').value) renderKeyPrompt();
-      return;
-    }
     const s = state.settings;
     const w = weekInfo(state.weekOffset);
     const st = weekStatus(w);
@@ -706,8 +669,8 @@
 
       <section class="card">
         <h2>שיתוף עם המשפחה</h2>
-        ${mode === 'api' ? `<p class="muted">כל מי שיש לו את הקישור המשפחתי יכול לראות ולסמן, בלי להתחבר. שלחו אותו רק למשפחה.</p>
-        <button class="btn ghost sm" data-act="copy-link">🔗 העתקת הקישור המשפחתי</button>` : `<p class="muted">${live ? 'הנתונים משותפים ומתעדכנים אצל כולם בזמן אמת.' : 'כרגע הנתונים נשמרים רק במכשיר הזה.'}
+        ${mode === 'api' ? `<p class="muted">הדף פתוח: כל מי שמגיע לקישור יכול לראות ולסמן, בלי להתחבר.</p>
+        <button class="btn ghost sm" data-act="copy-link">🔗 העתקת הקישור</button>` : `<p class="muted">${live ? 'הנתונים משותפים ומתעדכנים אצל כולם בזמן אמת.' : 'כרגע הנתונים נשמרים רק במכשיר הזה.'}
         כדי שכל אחד יוכל לסמן, בעל הדף לוחץ על <b>Share</b> ומזמין את בני המשפחה במייל עם הרשאת עריכה (Editor). צפייה בלבד לא מאפשרת לסמן.</p>`}
       </section>
 
@@ -752,7 +715,7 @@
     if (t.tagName === 'A') ev.preventDefault();
     switch (act) {
       case 'copy-link':
-        navigator.clipboard.writeText(location.origin + location.pathname + '#k=' + familyKey)
+        navigator.clipboard.writeText(location.origin + location.pathname)
           .then(() => toast('הקישור הועתק'), () => toast('ההעתקה נכשלה'));
         break;
       case 'settings':
@@ -796,16 +759,6 @@
   });
 
   $app.addEventListener('submit', (ev) => {
-    if (ev.target.closest('[data-form="family-key"]')) {
-      ev.preventDefault();
-      const v = document.getElementById('family-key').value.trim();
-      const k = (v.match(/#k=([\w-]+)/) || [])[1] || (/^[\w-]+$/.test(v) ? v : '');
-      if (!k) { toast('זה לא נראה כמו הקישור המשפחתי'); return; }
-      familyKey = k; lsSet(LS.key, k);
-      state.needKey = false; state.loaded = false; render();
-      refresh();
-      return;
-    }
     const f = ev.target.closest('[data-form="add-person"]');
     if (!f) return;
     ev.preventDefault();

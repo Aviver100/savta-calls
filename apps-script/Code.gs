@@ -12,12 +12,11 @@ const LOG_HEADERS = ['מזהה', 'נרשם ב', 'תאריך', 'סוג', 'מי', 
 const TYPE_TO_HE = { call: 'שיחה', visit: 'ביקור' };
 const HE_TO_TYPE = { 'שיחה': 'call', 'ביקור': 'visit' };
 
-/** מריצים פעם אחת מהעורך: יוצר את הגיליונות, קוד משפחה וקישור לשיתוף. */
+/** מריצים פעם אחת מהעורך: יוצר את הגיליונות וכותב את הקישור לאתר. */
 function setup() {
-  const props = PropertiesService.getScriptProperties();
-  if (!props.getProperty('FAMILY_KEY')) props.setProperty('FAMILY_KEY', Utilities.getUuid().replace(/-/g, ''));
+  PropertiesService.getScriptProperties().deleteProperty('FAMILY_KEY'); // שריד מגרסה קודמת
   logSheet_();
-  settingsSheet_().getRange('A3:B3').setValues([['קישור למשפחה (כולל הקוד)', PAGE_URL + '#k=' + props.getProperty('FAMILY_KEY')]]);
+  settingsSheet_().getRange('A3:B3').setValues([['קישור לאתר', PAGE_URL]]);
 }
 
 // ---------- Web API ----------
@@ -27,8 +26,6 @@ function doGet() { return json_({ ok: true }); }
 function doPost(e) {
   let body;
   try { body = JSON.parse(e.postData.contents) || {}; } catch (err) { return json_({ ok: false, code: 'bad_request' }); }
-  const key = PropertiesService.getScriptProperties().getProperty('FAMILY_KEY');
-  if (!key || body.key !== key) return json_({ ok: false, code: 'auth' });
 
   const lock = LockService.getScriptLock();
   try {
