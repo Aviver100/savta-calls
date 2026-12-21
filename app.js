@@ -533,6 +533,26 @@
       </button>`;
   }
 
+  // מוחקים רק רישומים שנרשמו בשם שלי
+  function isMine(e) {
+    const m = me();
+    return !!m && nameKey(e.name) === nameKey(m.name);
+  }
+  function delButton(e) {
+    if (!isMine(e) || state.readOnly) return '';
+    return `<button class="del" data-act="delete" data-id="${esc(e.id)}" aria-label="מחיקת ${e.type === 'visit' ? 'הביקור' : 'השיחה'} שלי">×</button>`;
+  }
+  async function deleteEntry(id) {
+    const e = state.log.find(x => x.id === id);
+    if (!e || !isMine(e)) return;
+    const what = (e.type === 'visit' ? 'הביקור' : 'השיחה') + ' שלך (' + relDay(e.date) + ')';
+    if (!await askConfirm('למחוק את ' + what + '?', 'מחיקה')) return;
+    mutate('delete', { id: e.id },
+      () => { state.log = state.log.filter(x => x.id !== e.id); },
+      () => { state.log.push(e); },
+      'נמחק');
+  }
+
   function renderHistory() {
     const items = state.log.slice().sort((a, b) => (b.date + (b.ts || '')).localeCompare(a.date + (a.ts || ''))).slice(0, 8);
     if (!items.length) return `
@@ -551,7 +571,7 @@
                 <div class="h-top"><b>${esc(e.name)}</b> <span>${TYPE_LABEL[e.type] || ''} · ${relDay(e.date)}${e.ts && e.date === ymd(new Date(e.ts)) ? ' ' + timeOf(e.ts) : ''}</span></div>
                 ${e.note ? `<div class="h-note">${esc(e.note)}</div>` : ''}
               </div>
-              <button class="del" data-act="delete" data-id="${esc(e.id)}" aria-label="מחיקה">×</button>
+              ${delButton(e)}
             </li>`).join('')}
         </ul>
       </section>`;
@@ -823,7 +843,7 @@
         ${d.calls.length ? `<ul class="history">${d.calls.map(e => `
           <li><span class="h-ico ${e.type}">${TYPE_ICON[e.type]}</span>
             <div class="h-body"><div class="h-top"><b>${esc(e.name)}</b> <span>${TYPE_LABEL[e.type]}${e.ts ? ' · ' + timeOf(e.ts) : ''}</span></div>
-            ${e.note ? `<div class="h-note">${esc(e.note)}</div>` : ''}</div></li>`).join('')}</ul>`
+            ${e.note ? `<div class="h-note">${esc(e.note)}</div>` : ''}</div>${delButton(e)}</li>`).join('')}</ul>`
         : `<p class="muted">${d.ds > todayStr() ? 'היום הזה עוד לא הגיע.' : 'לא נרשמו שיחות ביום הזה.'}</p>`}
         <div class="sheet-actions">
           <button class="btn ghost" data-close>סגירה</button>
@@ -836,6 +856,7 @@
       const t = ev.target.closest('button, [data-close]');
       if (!t) return;
       if (t.hasAttribute('data-close')) return closeSheet();
+      if (t.dataset.act === 'delete') return deleteEntry(t.dataset.id);
       if (t.hasAttribute('data-add')) openLogSheet('call', dateStr);
     };
   }
@@ -959,15 +980,7 @@
       case 'switch-me': openNameSheet(); break;
       case 'log': openLogSheet(t.dataset.type); break;
       case 'day': openDaySheet(t.dataset.date); break;
-      case 'delete': {
-        const e = state.log.find(x => x.id === t.dataset.id);
-        if (!e) return;
-        askConfirm('למחוק את הרישום של ' + e.name + '?', 'מחיקה').then(ok => ok && mutate('delete', { id: e.id },
-          () => { state.log = state.log.filter(x => x.id !== e.id); },
-          () => { state.log.push(e); },
-          'נמחק'));
-        break;
-      }
+      case 'delete': deleteEntry(t.dataset.id); break;
       case 'vpw': readDraftInputs(); draft.visitsPerWeek = Math.max(0, Math.min(7, draft.visitsPerWeek + Number(t.dataset.d))); renderSettings(); break;
       case 'del-person': {
         readDraftInputs();
