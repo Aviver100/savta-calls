@@ -9,7 +9,7 @@
   const TYPE_LABEL = { call: 'שיחה', visit: 'ביקור' };
   const TYPE_ICON = { call: '📞', visit: '🏠' };
 
-  const LS = { me: 'savta.meId', local: 'savta.local.v1', cache: 'savta.cache.v1' };
+  const LS = { me: 'savta.meId', myName: 'savta.myName', local: 'savta.local.v1', cache: 'savta.cache.v1' };
   const API = (window.SAVTA_CONFIG && window.SAVTA_CONFIG.apiUrl) || ''; // Google Apps Script
   let db = null;       // מסד הנתונים המשותף של Claude, כשרצים כ-Artifact
   let mode = 'local';  // 'db' = Claude, 'api' = Google Sheets, 'local' = רק במכשיר הזה
@@ -101,27 +101,60 @@
 
   function rerender() {
     if (state.view !== 'settings') { render(); maybeAskName(); } else renderSyncDot();
+    syncMe();
   }
 
-  // ---------- מי אני (נשמר במכשיר, מקושר לאדם ברשימה המשותפת) ----------
-  function me() { return personById(lsGet(LS.me)) || null; }
+  // ---------- מי אני ----------
+  // השם נשמר בדפדפן מיד, לפני השרת. שואלים רק כשאין שם שמור.
+  let myId = lsGet(LS.me) || '', myName = lsGet(LS.myName) || '';
   function nameKey(n) { return String(n || '').trim().replace(/\s+/g, ' ').toLowerCase(); }
+  function remember(name, id) {
+    myName = String(name).trim().replace(/\s+/g, ' ');
+    myId = id || '';
+    lsSet(LS.myName, myName);
+    lsSet(LS.me, myId);
+  }
+  function me() {
+    const p = (myId && personById(myId)) || (myName && state.settings.people.find(x => nameKey(x.name) === nameKey(myName)));
+    if (p) {
+      if (p.id !== myId || p.name !== myName) remember(p.name, p.id); // למשל אחרי שינוי שם בהגדרות
+      return p;
+    }
+    return myName ? { id: myId, name: myName } : null;
+  }
 
   let askedName = false;
   function maybeAskName() {
-    if (askedName || !state.fresh || state.readOnly || me() || $sheetRoot.classList.contains('open')) return;
+    if (askedName || !state.loaded || state.readOnly || me() || $sheetRoot.classList.contains('open')) return;
     askedName = true;
     openNameSheet();
+  }
+
+  // מוסיף אותי לרשימה המשותפת ברקע. אם נכשל, הרענון הבא ינסה שוב.
+  // למי שכבר היה ברשימה (יש לו מזהה) והוסר ממנה בהגדרות לא עושים כלום.
+  let syncingMe = false;
+  async function syncMe() {
+    if (syncingMe || !state.fresh || state.readOnly || !me() || myId) return;
+    syncingMe = true;
+    const name = myName;
+    try {
+      const p = await joinAs(name);
+      if (myName === name) remember(p.name, p.id);
+      rerender();
+    } catch (e) { /* ננסה שוב ברענון הבא */ }
+    syncingMe = false;
+    if (myName !== name) syncMe();
   }
 
   /** מקשר לאדם קיים עם אותו שם, או מוסיף אדם חדש לרשימה המשותפת. */
   async function joinAs(name) {
     pending++; mutSeq++;
     const prev = state.settings;
+    let cur;
     try {
       for (let attempt = 0; ; attempt++) {
         // קוראים את הרשימה העדכנית, כדי לא ליצור כפילות אם השם נוסף ממכשיר אחר
-        const cur = mode === 'api' ? normalizeSettings((await api('all')).settings) : clone(state.settings);
+        cur = mode === 'api' ? normalizeSettings((await api('all')).settings) : clone(state.settings);
         const found = cur.people.find(p => nameKey(p.name) === nameKey(name));
         const person = found || { id: uid(), name: name.trim().replace(/\s+/g, ' ') };
         if (!found) cur.people.push(person);
@@ -132,11 +165,10 @@
           if (e && e.code === 'conflict' && attempt < 4) continue;
           throw e;
         }
-        lsSet(LS.me, person.id);
         return person;
       }
     } catch (e) {
-      state.settings = prev;
+      if (state.settings === cur) state.settings = prev;
       throw e;
     } finally { pending--; }
   }
@@ -389,7 +421,7 @@
     const w = weekInfo(state.weekOffset);
     const st = weekStatus(w);
     const today = dayInfo(new Date());
-    const noPeople = state.loaded && !state.syncing && !s.people.length;
+    const noPeople = state.loaded && !state.syncing && !s.people.length && !me();
 
     const last = state.log.slice().sort((a, b) => (b.date + b.ts).localeCompare(a.date + a.ts))[0];
 
@@ -641,7 +673,6 @@
 
   function openLogSheet(type, dateStr) {
     if (!me()) {
-      if (!state.fresh) { toast('הנתונים עוד לא נטענו – נסו שוב בעוד רגע'); return; }
       openNameSheet(() => openLogSheet(type, dateStr));
       return;
     }
@@ -730,29 +761,19 @@
         <p class="muted name-hint">במכשיר אחר כותבים את אותו שם. אם יש במשפחה עוד מישהו עם אותו שם, מוסיפים שם משפחה.</p>
       </div>`;
     revealSheet();
-    let busy = false;
-    const join = async (name) => {
-      if (busy) return;
+    const join = (name) => {
       if (!name.trim()) { document.getElementById('my-name').focus(); return; }
-      busy = true;
-      $sheetRoot.querySelectorAll('.sheet button').forEach(b => { b.disabled = true; });
-      try {
-        await joinAs(name);
-      } catch (e) {
-        busy = false;
-        $sheetRoot.querySelectorAll('.sheet button').forEach(b => { b.disabled = false; });
-        toast('השמירה נכשלה – בדקו חיבור ונסו שוב');
-        return;
-      }
+      if (!cur || nameKey(name) !== nameKey(cur.name)) remember(name);
       closeSheet();
       render();
+      syncMe();
       if (then) then();
     };
     $sheetRoot.onchange = null;
     $sheetRoot.onclick = (ev) => {
       const chip = ev.target.closest('[data-name]');
       if (chip) join(chip.dataset.name);
-      else if (ev.target.closest('[data-close]') && !busy) closeSheet();
+      else if (ev.target.closest('[data-close]')) closeSheet();
     };
     $sheetRoot.querySelector('form').onsubmit = (ev) => { ev.preventDefault(); join(document.getElementById('my-name').value); };
   }
