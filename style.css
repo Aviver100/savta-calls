@@ -291,3 +291,8 @@ textarea { resize: none; margin-bottom: 16px; }
 .bar.visit { position: relative; }
 .min-mark { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--ink); }
 .meter-note { margin-top: 6px; font-size: .8rem; line-height: 1.4; }
+
+/* ברכת שלום וחלון השם */
+.hello { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 2px 10px; font-size: 1.1rem; }
+.hello button { border: 0; background: none; color: var(--muted); font-size: .85rem; text-decoration: underline; padding: 10px 4px; }
+.name-hint { margin: 12px 0 0; }

@@ -9,7 +9,7 @@
   const TYPE_LABEL = { call: 'שיחה', visit: 'ביקור' };
   const TYPE_ICON = { call: '📞', visit: '🏠' };
 
-  const LS = { me: 'savta.me', local: 'savta.local.v1', cache: 'savta.cache.v1' };
+  const LS = { me: 'savta.meId', local: 'savta.local.v1', cache: 'savta.cache.v1' };
   const API = (window.SAVTA_CONFIG && window.SAVTA_CONFIG.apiUrl) || ''; // Google Apps Script
   let db = null;       // מסד הנתונים המשותף של Claude, כשרצים כ-Artifact
   let mode = 'local';  // 'db' = Claude, 'api' = Google Sheets, 'local' = רק במכשיר הזה
@@ -98,7 +98,47 @@
     };
   }
 
-  function rerender() { if (state.view !== 'settings') render(); else renderSyncDot(); }
+  function rerender() {
+    if (state.view !== 'settings') { render(); maybeAskName(); } else renderSyncDot();
+  }
+
+  // ---------- מי אני (נשמר במכשיר, מקושר לאדם ברשימה המשותפת) ----------
+  function me() { return personById(lsGet(LS.me)) || null; }
+  function nameKey(n) { return String(n || '').trim().replace(/\s+/g, ' ').toLowerCase(); }
+
+  let askedName = false;
+  function maybeAskName() {
+    if (askedName || !state.fresh || state.readOnly || me() || $sheetRoot.classList.contains('open')) return;
+    askedName = true;
+    openNameSheet();
+  }
+
+  /** מקשר לאדם קיים עם אותו שם, או מוסיף אדם חדש לרשימה המשותפת. */
+  async function joinAs(name) {
+    pending++; mutSeq++;
+    const prev = state.settings;
+    try {
+      for (let attempt = 0; ; attempt++) {
+        // קוראים את הרשימה העדכנית, כדי לא ליצור כפילות אם השם נוסף ממכשיר אחר
+        const cur = mode === 'api' ? normalizeSettings((await api('all')).settings) : clone(state.settings);
+        const found = cur.people.find(p => nameKey(p.name) === nameKey(name));
+        const person = found || { id: uid(), name: name.trim().replace(/\s+/g, ' ') };
+        if (!found) cur.people.push(person);
+        state.settings = cur;
+        try {
+          if (!found) await send('saveSettings', { settings: cur });
+        } catch (e) {
+          if (e && e.code === 'conflict' && attempt < 4) continue;
+          throw e;
+        }
+        lsSet(LS.me, person.id);
+        return person;
+      }
+    } catch (e) {
+      state.settings = prev;
+      throw e;
+    } finally { pending--; }
+  }
 
   async function connect() {
     try { db = window.claude && window.claude.use ? await window.claude.use('db') : null; } catch (e) { db = null; }
@@ -183,8 +223,21 @@
 
   async function send(action, data) {
     if (mode === 'api') {
-      const j = await api(action, data);
-      if (action === 'saveSettings') state.settings.rev = j.rev;
+      if (action !== 'saveSettings') { await api(action, data); return; }
+      let j;
+      try { j = await api(action, { settings: data.settings }); } catch (e) {
+        if (!e || e.code !== 'conflict' || !data.base) throw e;
+        // אם בינתיים רק הצטרפו אנשים חדשים, מצרפים אותם ושומרים שוב
+        const cur = normalizeSettings((await api('all')).settings);
+        const known = new Set(data.base.people.map(p => p.id));
+        const joined = cur.people.filter(p => !known.has(p.id));
+        const core = x => JSON.stringify([x.people.filter(p => known.has(p.id)).map(p => [p.id, p.name]), x.schedule, x.visitsPerWeek]);
+        if (core(cur) !== core(data.base)) throw e;
+        data.settings.people.push(...joined);
+        data.settings.rev = cur.rev;
+        j = await api(action, { settings: data.settings });
+      }
+      state.settings.rev = j.rev;
       return;
     }
     if (!live) {
@@ -322,6 +375,7 @@
         <div class="top-actions">
           <button class="icon-btn" data-act="settings" aria-label="הגדרות">⚙︎</button>
         </div>`)}
+      ${me() ? `<div class="hello"><b>שלום ${esc(me().name)} 👋</b><button data-act="switch-me">לא אני?</button></div>` : ''}
       ${!live && state.loaded ? `<div class="demo">מצב מקומי: הנתונים נשמרים רק במכשיר הזה.</div>` : ''}
       ${state.readOnly ? `<div class="demo">אפשר לצפות, אבל כדי לסמן צריך הרשאת עריכה – בקשו מבעל הדף להזמין אתכם.</div>` : ''}
       ${!state.loaded ? `<div class="demo">טוען נתונים…</div>` : ''}
@@ -482,12 +536,12 @@
   function revealSheet() { void $sheetRoot.offsetWidth; $sheetRoot.classList.add('open'); }
 
   function openLogSheet(type, dateStr) {
-    const s = state.settings;
-    const date = dateStr || todayStr();
-    const sch = s.schedule[parseYmd(date).getDay()] || {};
-    const me = lsGet(LS.me);
-    let selected = s.people.find(p => p.name === me) ? me : (personName(type === 'visit' ? sch.visit : sch.call) || (s.people[0] && s.people[0].name) || '');
-    const sheet = { type, date, name: selected, note: '' };
+    if (!me()) {
+      if (!state.fresh) { toast('הנתונים עוד לא נטענו – נסו שוב בעוד רגע'); return; }
+      openNameSheet(() => openLogSheet(type, dateStr));
+      return;
+    }
+    const sheet = { type, date: dateStr || todayStr(), name: me().name, note: '' };
 
     function draw() {
       const yest = ymd(addDays(new Date(), -1));
@@ -503,10 +557,7 @@
             <button class="${sheet.type === 'visit' ? 'on' : ''}" data-type="visit">🏠 ביקור</button>
           </div>
 
-          <label class="lbl">מי?</label>
-          <div class="chips">
-            ${s.people.map(p => `<button class="pchip ${p.name === sheet.name ? 'on' : ''}" data-name="${esc(p.name)}">${esc(p.name)}</button>`).join('')}
-          </div>
+          <p class="muted">נרשם בשם <b>${esc(sheet.name)}</b></p>
 
           <label class="lbl">מתי?</label>
           <div class="chips">
@@ -523,7 +574,7 @@
 
           <div class="sheet-actions">
             <button class="btn ghost" data-close>ביטול</button>
-            <button class="btn primary" data-save ${sheet.name ? '' : 'disabled'}>שמירה ✓</button>
+            <button class="btn primary" data-save>שמירה ✓</button>
           </div>
         </div>`;
       revealSheet();
@@ -534,12 +585,9 @@
       if (!t) return;
       if (t.hasAttribute('data-close')) return closeSheet();
       if (t.dataset.type) { sheet.type = t.dataset.type; keepNote(); draw(); return; }
-      if (t.dataset.name) { sheet.name = t.dataset.name; keepNote(); draw(); return; }
       if (t.dataset.date) { sheet.date = t.dataset.date; keepNote(); draw(); return; }
       if (t.hasAttribute('data-save')) {
         keepNote();
-        if (!sheet.name) return;
-        lsSet(LS.me, sheet.name);
         const entry = { id: uid(), ts: new Date().toISOString(), date: sheet.date, type: sheet.type, name: sheet.name, note: sheet.note.trim() };
         closeSheet();
         mutate('add', { entry },
@@ -559,6 +607,50 @@
     };
     function keepNote() { const n = document.getElementById('note'); if (n) sheet.note = n.value; }
     draw();
+  }
+
+  function openNameSheet(then) {
+    const people = state.settings.people;
+    const cur = me();
+    $sheetRoot.innerHTML = `
+      <div class="backdrop" ${cur ? 'data-close' : ''}></div>
+      <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="name-title">
+        <div class="grab"></div>
+        <h2 id="name-title">איך קוראים לך?</h2>
+        ${people.length ? `<p class="lbl">אם השם שלך כבר כאן, לוחצים עליו:</p>
+        <div class="chips">${people.map(p => `<button class="pchip ${cur && cur.id === p.id ? 'on' : ''}" data-name="${esc(p.name)}">${esc(p.name)}</button>`).join('')}</div>` : ''}
+        <form class="add-person">
+          <input type="text" id="my-name" maxlength="40" autocomplete="name" enterkeyhint="done" aria-label="השם שלך" placeholder="השם שלך">
+          <button class="btn primary sm" type="submit">שמירה</button>
+        </form>
+        <p class="muted name-hint">במכשיר אחר כותבים את אותו שם. אם יש במשפחה עוד מישהו עם אותו שם, מוסיפים שם משפחה.</p>
+      </div>`;
+    revealSheet();
+    let busy = false;
+    const join = async (name) => {
+      if (busy) return;
+      if (!name.trim()) { document.getElementById('my-name').focus(); return; }
+      busy = true;
+      $sheetRoot.querySelectorAll('.sheet button').forEach(b => { b.disabled = true; });
+      try {
+        await joinAs(name);
+      } catch (e) {
+        busy = false;
+        $sheetRoot.querySelectorAll('.sheet button').forEach(b => { b.disabled = false; });
+        toast('השמירה נכשלה – בדקו חיבור ונסו שוב');
+        return;
+      }
+      closeSheet();
+      render();
+      if (then) then();
+    };
+    $sheetRoot.onchange = null;
+    $sheetRoot.onclick = (ev) => {
+      const chip = ev.target.closest('[data-name]');
+      if (chip) join(chip.dataset.name);
+      else if (ev.target.closest('[data-close]') && !busy) closeSheet();
+    };
+    $sheetRoot.querySelector('form').onsubmit = (ev) => { ev.preventDefault(); join(document.getElementById('my-name').value); };
   }
 
   function openThanks(type) {
@@ -615,10 +707,10 @@
   }
 
   // ---------- הגדרות ----------
-  let draft = null;
+  let draft = null, draftBase = null;
 
   function renderSettings() {
-    if (!draft) draft = clone(state.settings);
+    if (!draft) { draft = clone(state.settings); draftBase = clone(state.settings); }
     const opts = (sel, emptyLabel) => `<option value="">${emptyLabel}</option>` +
       draft.people.map(p => `<option value="${esc(p.id)}" ${p.id === sel ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
     const plannedVisits = Object.values(draft.schedule).filter(v => v.visit).length;
@@ -628,10 +720,6 @@
 
       <section class="card">
         <h2>כללי</h2>
-        <label class="field">
-          <span>איך קוראים לה?</span>
-          <input type="text" id="gname" value="${esc(draft.grandmaName)}" maxlength="30">
-        </label>
         <div class="field row">
           <span>יעד ביקורים בשבוע</span>
           <div class="stepper">
@@ -688,7 +776,6 @@
 
   function readDraftInputs() {
     if (!draft) return;
-    const g = document.getElementById('gname'); if (g) draft.grandmaName = g.value.trim() || 'סבתא';
     document.querySelectorAll('.p-name').forEach(el => { draft.people[+el.dataset.i].name = el.value; });
     document.querySelectorAll('select[data-day]').forEach(el => { draft.schedule[el.dataset.day][el.dataset.kind] = el.value; });
   }
@@ -706,7 +793,7 @@
     draft = null;
     state.view = 'home';
     window.scrollTo(0, 0);
-    mutate('saveSettings', { settings: next },
+    mutate('saveSettings', { settings: next, base: draftBase },
       () => { state.settings = next; },
       () => { state.settings = prev; },
       'ההגדרות נשמרו');
@@ -730,6 +817,7 @@
       case 'back': draft = null; state.view = 'home'; render(); window.scrollTo(0, 0); break;
       case 'week-prev': state.weekOffset--; render(); break;
       case 'week-next': if (state.weekOffset < 0) { state.weekOffset++; render(); } break;
+      case 'switch-me': openNameSheet(); break;
       case 'log': openLogSheet(t.dataset.type); break;
       case 'day': openDaySheet(t.dataset.date); break;
       case 'delete': {
