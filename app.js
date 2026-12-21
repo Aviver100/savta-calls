@@ -9,9 +9,13 @@
   const TYPE_LABEL = { call: 'שיחה', visit: 'ביקור' };
   const TYPE_ICON = { call: '📞', visit: '🏠' };
 
-  const LS = { me: 'savta.me', local: 'savta.local.v1' };
-  let db = null;       // מסד הנתונים המשותף של Claude (null = מצב מקומי)
-  let live = false;    // true כשמחוברים למסד המשותף
+  const LS = { me: 'savta.me', local: 'savta.local.v1', key: 'savta.key', cache: 'savta.cache.v1' };
+  const API = (window.SAVTA_CONFIG && window.SAVTA_CONFIG.apiUrl) || ''; // Google Apps Script
+  let db = null;       // מסד הנתונים המשותף של Claude, כשרצים כ-Artifact
+  let mode = 'local';  // 'db' = Claude, 'api' = Google Sheets, 'local' = רק במכשיר הזה
+  let live = false;    // true כשהנתונים משותפים (db או api)
+  let familyKey = '';  // קוד המשפחה, מגיע מהקישור (#k=...)
+  let pending = 0, mutSeq = 0; // שמירות בדרך, כדי שרענון לא ידרוס אותן
 
   function emptySchedule() {
     const s = {};
@@ -34,6 +38,8 @@
     loaded: false,
     syncing: true,
     readOnly: false,
+    fresh: false,    // ההגדרות הגיעו מהשרת, ומותר לערוך אותן
+    needKey: false,
     error: ''
   };
 
@@ -98,15 +104,16 @@
 
   async function connect() {
     try { db = window.claude && window.claude.use ? await window.claude.use('db') : null; } catch (e) { db = null; }
-    if (!db) { // מצב מקומי – לתצוגה מחוץ ל-Claude
+    if (!db && API) return connectApi();
+    if (!db) { // מצב מקומי
       try {
         const d = JSON.parse(lsGet(LS.local) || 'null');
         if (d) { state.settings = normalizeSettings(d.settings); state.log = (d.log || []).map(e => cleanEntry(e)); }
       } catch (e) { /* ignore */ }
-      state.syncing = false; state.loaded = true;
+      state.syncing = false; state.loaded = true; state.fresh = true;
       return rerender();
     }
-    live = true;
+    live = true; mode = 'db';
     try {
       const user = await window.claude.use('user');
       if (user && user.can) { const w = await user.can('data.write'); if (w === false) state.readOnly = true; }
@@ -119,7 +126,7 @@
 
     db.doc('config/settings').onSnapshot(snap => {
       state.settings = normalizeSettings(snap.exists ? snap.data() : null);
-      if (!snap.metadata.fromCache) gotSettings = true;
+      if (!snap.metadata.fromCache) { gotSettings = true; state.fresh = true; }
       state.loaded = true; done(); rerender();
     }, fail);
     db.collection('entries').orderBy('date', 'desc').limit(1000).onSnapshot(q => {
@@ -129,7 +136,76 @@
     }, fail);
   }
 
+  // ---------- Google Sheets ----------
+  function readKeyFromLink() {
+    const m = location.hash.match(/^#k=([\w-]+)/);
+    if (!m) return false;
+    familyKey = m[1];
+    lsSet(LS.key, familyKey);
+    history.replaceState(null, '', location.pathname + location.search);
+    return true;
+  }
+
+  function connectApi() {
+    live = true; mode = 'api';
+    if (!readKeyFromLink()) familyKey = lsGet(LS.key) || '';
+    window.addEventListener('hashchange', () => { if (readKeyFromLink()) refresh(); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+    setInterval(() => { if (!document.hidden) refresh(); }, 60000);
+    try {
+      const c = familyKey && JSON.parse(lsGet(LS.cache) || 'null');
+      if (c) { state.settings = normalizeSettings(c.settings); state.log = c.log.map(e => cleanEntry(e)); state.loaded = true; rerender(); }
+    } catch (e) { /* ignore */ }
+    return refresh();
+  }
+
+  async function api(action, data) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 30000);
+    try {
+      // גוף טקסט רגיל: Apps Script לא תומך בבקשות CORS מקדימות
+      const r = await fetch(API, { method: 'POST', body: JSON.stringify(Object.assign({ action, key: familyKey }, data)), signal: ctl.signal });
+      const j = await r.json();
+      if (!j.ok) { const err = new Error(j.error || j.code); err.code = j.code; throw err; }
+      return j;
+    } finally { clearTimeout(timer); }
+  }
+
+  let refreshing = false;
+  async function refresh() {
+    if (refreshing || pending) return;
+    if (!familyKey) { state.needKey = true; state.syncing = false; return rerender(); }
+    refreshing = true;
+    const seq = mutSeq, usedKey = familyKey;
+    state.syncing = true; renderSyncDot();
+    try {
+      const j = await api('all');
+      if (seq === mutSeq) { // לא היו שמירות בזמן הטעינה
+        state.settings = normalizeSettings(j.settings);
+        state.log = (j.log || []).map(e => cleanEntry(e));
+        state.fresh = true;
+        lsSet(LS.cache, JSON.stringify({ settings: state.settings, log: state.log }));
+      }
+      state.needKey = false; state.error = ''; state.loaded = true;
+    } catch (e) {
+      if (e && e.code === 'auth') {
+        if (usedKey === familyKey) { state.needKey = true; state.fresh = false; }
+      } else {
+        state.loaded = true;
+        state.error = 'אין חיבור לגיליון – מה שמוצג אולי לא מעודכן';
+      }
+    }
+    refreshing = false; state.syncing = false;
+    rerender();
+    if (usedKey !== familyKey) refresh();
+  }
+
   async function send(action, data) {
+    if (mode === 'api') {
+      const j = await api(action, data);
+      if (action === 'saveSettings') state.settings.rev = j.rev;
+      return;
+    }
     if (!live) {
       lsSet(LS.local, JSON.stringify({ settings: state.settings, log: state.log }));
       return;
@@ -143,14 +219,20 @@
     if (state.readOnly) { toast('אין לך הרשאת עריכה – בקשו מבעל הדף להזמין אתכם כעורכים'); return; }
     applyLocal();
     render();
+    pending++; mutSeq++;
     try {
       await send(action, data);
       if (okMsg) toast(okMsg);
     } catch (e) {
       rollback();
       render();
-      toast(e && e.code === 'invalid_argument' ? 'אין לך הרשאת עריכה בדף הזה' : 'השמירה נכשלה – בדקו חיבור ונסו שוב');
+      toast(e && e.code === 'invalid_argument' ? 'אין לך הרשאת עריכה בדף הזה'
+        : e && e.code === 'conflict' ? 'מישהו אחר שינה את ההגדרות בינתיים – פתחו אותן שוב ונסו שנית'
+        : 'השמירה נכשלה – בדקו חיבור ונסו שוב');
+    } finally {
+      pending--;
     }
+    if (mode === 'api') refresh();
   }
 
   // ---------- חישובים ----------
@@ -235,7 +317,25 @@
     if (el) el.className = 'sync-dot' + (state.syncing ? ' on' : '') + (state.error ? ' err' : '');
   }
 
+  function renderKeyPrompt() {
+    $app.innerHTML = `
+      ${header('מי דיבר עם סבתא', '')}
+      <section class="card onboard">
+        <h2>צריך את הקישור המשפחתי</h2>
+        <p>פותחים את הקישור המלא שקיבלתם מהמשפחה, או מדביקים אותו כאן. עושים את זה פעם אחת בכל מכשיר.</p>
+        <form class="add-person" data-form="family-key">
+          <input type="text" id="family-key" dir="ltr" autocomplete="off" aria-label="קישור או קוד משפחה" placeholder="קישור או קוד">
+          <button class="btn primary sm" type="submit">כניסה</button>
+        </form>
+        ${familyKey ? '<p class="warn-t">הקוד לא נכון. בדקו שהעתקתם את כל הקישור.</p>' : ''}
+      </section>`;
+  }
+
   function renderHome() {
+    if (state.needKey) {
+      if (!document.getElementById('family-key') || !document.getElementById('family-key').value) renderKeyPrompt();
+      return;
+    }
     const s = state.settings;
     const w = weekInfo(state.weekOffset);
     const st = weekStatus(w);
@@ -249,7 +349,7 @@
         <div class="top-actions">
           <button class="icon-btn" data-act="settings" aria-label="הגדרות">⚙︎</button>
         </div>`)}
-      ${!live && state.loaded ? `<div class="demo">מצב מקומי: הנתונים נשמרים רק במכשיר הזה. פתחו את הדף דרך Claude כדי שכל המשפחה תראה אותם.</div>` : ''}
+      ${!live && state.loaded ? `<div class="demo">מצב מקומי: הנתונים נשמרים רק במכשיר הזה.</div>` : ''}
       ${state.readOnly ? `<div class="demo">אפשר לצפות, אבל כדי לסמן צריך הרשאת עריכה – בקשו מבעל הדף להזמין אתכם.</div>` : ''}
       ${!state.loaded ? `<div class="demo">טוען נתונים…</div>` : ''}
       ${state.error ? `<div class="demo err">${esc(state.error)}</div>` : ''}
@@ -574,8 +674,9 @@
 
       <section class="card">
         <h2>שיתוף עם המשפחה</h2>
-        <p class="muted">${live ? 'הנתונים משותפים ומתעדכנים אצל כולם בזמן אמת.' : 'כרגע הנתונים נשמרים רק במכשיר הזה.'}
-        כדי שכל אחד יוכל לסמן, בעל הדף לוחץ על <b>Share</b> ומזמין את בני המשפחה במייל עם הרשאת עריכה (Editor). צפייה בלבד לא מאפשרת לסמן.</p>
+        ${mode === 'api' ? `<p class="muted">כל מי שיש לו את הקישור המשפחתי יכול לראות ולסמן, בלי להתחבר. שלחו אותו רק למשפחה.</p>
+        <button class="btn ghost sm" data-act="copy-link">🔗 העתקת הקישור המשפחתי</button>` : `<p class="muted">${live ? 'הנתונים משותפים ומתעדכנים אצל כולם בזמן אמת.' : 'כרגע הנתונים נשמרים רק במכשיר הזה.'}
+        כדי שכל אחד יוכל לסמן, בעל הדף לוחץ על <b>Share</b> ומזמין את בני המשפחה במייל עם הרשאת עריכה (Editor). צפייה בלבד לא מאפשרת לסמן.</p>`}
       </section>
 
       <div class="save-bar">
@@ -618,7 +719,14 @@
     const act = t.dataset.act;
     if (t.tagName === 'A') ev.preventDefault();
     switch (act) {
-      case 'settings': draft = null; state.view = 'settings'; render(); window.scrollTo(0, 0); break;
+      case 'copy-link':
+        navigator.clipboard.writeText(location.origin + location.pathname + '#k=' + familyKey)
+          .then(() => toast('הקישור הועתק'), () => toast('ההעתקה נכשלה'));
+        break;
+      case 'settings':
+        // בלי זה אפשר לשמור טופס ריק ולדרוס את ההגדרות של כולם
+        if (!state.fresh) { toast('ההגדרות עוד לא נטענו – נסו שוב בעוד רגע'); break; }
+        draft = null; state.view = 'settings'; render(); window.scrollTo(0, 0); break;
       case 'back': draft = null; state.view = 'home'; render(); window.scrollTo(0, 0); break;
       case 'week-prev': state.weekOffset--; render(); break;
       case 'week-next': if (state.weekOffset < 0) { state.weekOffset++; render(); } break;
@@ -656,6 +764,16 @@
   });
 
   $app.addEventListener('submit', (ev) => {
+    if (ev.target.closest('[data-form="family-key"]')) {
+      ev.preventDefault();
+      const v = document.getElementById('family-key').value.trim();
+      const k = (v.match(/#k=([\w-]+)/) || [])[1] || (/^[\w-]+$/.test(v) ? v : '');
+      if (!k) { toast('זה לא נראה כמו הקישור המשפחתי'); return; }
+      familyKey = k; lsSet(LS.key, k);
+      state.needKey = false; state.loaded = false; render();
+      refresh();
+      return;
+    }
     const f = ev.target.closest('[data-form="add-person"]');
     if (!f) return;
     ev.preventDefault();
