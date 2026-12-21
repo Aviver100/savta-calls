@@ -34,6 +34,7 @@
     log: [],
     view: 'home',
     weekOffset: 0,
+    period: 'month', // בעמוד הנתונים: 'month' או 'all'
     loaded: false,
     syncing: true,
     readOnly: false,
@@ -341,7 +342,28 @@
 
   function render() {
     if (state.view === 'settings') return renderSettings();
+    if (state.view === 'stats') return renderStatsPage();
     renderHome();
+  }
+
+  function navBar() {
+    const item = (view, icon, label) => `<button data-act="go" data-view="${view}" ${state.view === view ? 'aria-current="page"' : ''}><span aria-hidden="true">${icon}</span>${label}</button>`;
+    return `<nav class="tabs" aria-label="ניווט">${item('home', '🏠', 'בית')}${item('stats', '📊', 'נתונים')}${item('settings', '⚙️', 'הגדרות')}</nav>`;
+  }
+
+  function go(view) {
+    const leave = () => { draft = null; state.view = view; render(); window.scrollTo(0, 0); };
+    if (view === state.view) return;
+    // בלי זה אפשר לשמור טופס ריק ולדרוס את ההגדרות של כולם
+    if (view === 'settings' && !state.fresh) { toast('ההגדרות עוד לא נטענו – נסו שוב בעוד רגע'); return; }
+    if (state.view === 'settings') {
+      readDraftInputs();
+      if (JSON.stringify(draft) !== JSON.stringify(draftBase)) {
+        askConfirm('לצאת בלי לשמור את השינויים?', 'יציאה בלי שמירה').then(ok => ok && leave());
+        return;
+      }
+    }
+    leave();
   }
 
   function header(title, right) {
@@ -371,10 +393,7 @@
     const last = state.log.slice().sort((a, b) => (b.date + b.ts).localeCompare(a.date + a.ts))[0];
 
     $app.innerHTML = `
-      ${header('מי דיבר עם ' + esc(s.grandmaName), `
-        <div class="top-actions">
-          <button class="icon-btn" data-act="settings" aria-label="הגדרות">⚙︎</button>
-        </div>`)}
+      ${header('מי דיבר עם ' + esc(s.grandmaName), '')}
       ${me() ? `<div class="hello"><b>שלום ${esc(me().name)} 👋</b><button data-act="switch-me">לא אני?</button></div>` : ''}
       ${!live && state.loaded ? `<div class="demo">מצב מקומי: הנתונים נשמרים רק במכשיר הזה.</div>` : ''}
       ${state.readOnly ? `<div class="demo">אפשר לצפות, אבל כדי לסמן צריך הרשאת עריכה – בקשו מבעל הדף להזמין אתכם.</div>` : ''}
@@ -385,7 +404,7 @@
         <section class="card onboard">
           <h2>בואו נתחיל 👋</h2>
           <p>מוסיפים את בני המשפחה, ומחלקים מי מתקשר ומי מבקר בכל יום.</p>
-          <button class="btn primary" data-act="settings">להגדרות המשפחה</button>
+          <button class="btn primary" data-act="go" data-view="settings">להגדרות המשפחה</button>
         </section>` : ''}
 
       <section class="card status ${st.level}">
@@ -454,9 +473,9 @@
       </section>` : ''}
 
       ${renderHistory()}
-      ${renderStats()}
 
       <footer class="foot">נבנה באהבה למשפחה 💛</footer>
+      ${navBar()}
     `;
   }
 
@@ -503,30 +522,114 @@
       </section>`;
   }
 
-  function renderStats() {
-    const now = new Date();
-    const prefix = now.getFullYear() + '-' + pad(now.getMonth() + 1);
-    const map = {};
-    state.settings.people.forEach(p => { map[p.name] = { call: 0, visit: 0 }; });
-    state.log.filter(e => e.date && e.date.startsWith(prefix)).forEach(e => {
-      if (!map[e.name]) map[e.name] = { call: 0, visit: 0 };
-      map[e.name][e.type === 'visit' ? 'visit' : 'call']++;
+  // ---------- עמוד נתונים ----------
+  function monthPrefix(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1); }
+  function daysText(n) { return n === 1 ? 'יום אחד' : n === 2 ? 'יומיים' : n + ' ימים'; }
+
+  /** דירוג לפי סך השיחות והביקורים. מי שהגיעו לאותו מספר חולקים את אותו מקום. */
+  function ranking(entries) {
+    const map = new Map();
+    state.settings.people.forEach(p => map.set(p.name, { name: p.name, call: 0, visit: 0 }));
+    entries.forEach(e => {
+      if (!map.has(e.name)) map.set(e.name, { name: e.name, call: 0, visit: 0 });
+      map.get(e.name)[e.type]++;
     });
-    const rows = Object.entries(map).sort((a, b) => (b[1].call + b[1].visit * 2) - (a[1].call + a[1].visit * 2));
-    if (!rows.length) return '';
-    const max = Math.max(1, ...rows.map(r => r[1].call + r[1].visit));
-    return `
+    const rows = [...map.values()].map(x => Object.assign(x, { total: x.call + x.visit }))
+      .sort((a, b) => b.total - a.total || b.visit - a.visit || a.name.localeCompare(b.name, 'he'));
+    rows.forEach((x, i) => { x.place = i && rows[i - 1].total === x.total ? rows[i - 1].place : i + 1; });
+    return rows;
+  }
+
+  function streaks() {
+    const has = new Set(state.log.map(e => e.date).filter(Boolean));
+    let longest = 0, run = 0, prev = '';
+    [...has].sort().forEach(d => {
+      run = prev && ymd(addDays(parseYmd(prev), 1)) === d ? run + 1 : 1;
+      longest = Math.max(longest, run);
+      prev = d;
+    });
+    // היום עוד לא נגמר, ולכן יום בלי שיחה עד עכשיו לא שובר את הרצף
+    let d = new Date(), current = 0;
+    if (!has.has(ymd(d))) d = addDays(d, -1);
+    while (has.has(ymd(d))) { current++; d = addDays(d, -1); }
+    return { current, longest };
+  }
+
+  function renderStatsPage() {
+    const now = new Date();
+    const month = monthPrefix(now);
+    const inMonth = state.log.filter(e => e.date.startsWith(month));
+    const isMonth = state.period === 'month';
+    const entries = isMonth ? inMonth : state.log;
+    const rows = ranking(entries);
+    const max = Math.max(1, ...rows.map(x => x.total));
+    const medal = ['🥇', '🥈', '🥉'];
+
+    const podium = `
       <section class="card">
-        <h2>מי היה בקשר ב${MONTHS[now.getMonth()]}</h2>
-        <ul class="stats">
-          ${rows.map(([name, c]) => `
+        <h2>הדירוג המשפחתי</h2>
+        <div class="seg">
+          <button data-act="period" data-period="month" class="${isMonth ? 'on' : ''}" aria-pressed="${isMonth}">${MONTHS[now.getMonth()]}</button>
+          <button data-act="period" data-period="all" class="${isMonth ? '' : 'on'}" aria-pressed="${!isMonth}">כל הזמן</button>
+        </div>
+        ${entries.length ? `
+        <ol class="rank">
+          ${rows.map(x => `
             <li>
-              <span class="s-name">${esc(name)}</span>
-              <span class="s-bar"><i class="c" style="width:${c.call / max * 100}%"></i><i class="v" style="width:${c.visit / max * 100}%"></i></span>
-              <span class="s-num">📞${c.call} · 🏠${c.visit}</span>
+              <span class="r-place">${!x.total ? '–' : medal[x.place - 1] ? `<span role="img" aria-label="מקום ${x.place}">${medal[x.place - 1]}</span>` : x.place}</span>
+              <div class="r-body">
+                <div class="r-top"><b>${esc(x.name)}</b><span>📞 ${x.call} · 🏠 ${x.visit}</span></div>
+                <div class="r-bar"><i class="c" style="width:${x.call / max * 100}%"></i><i class="v" style="width:${x.visit / max * 100}%"></i></div>
+              </div>
+              <b class="r-total">${x.total}</b>
             </li>`).join('')}
-        </ul>
+        </ol>
+        <div class="legend"><span><i class="dot call"></i>שיחות</span><span><i class="dot visit"></i>ביקורים</span></div>`
+        : `<p class="muted">${isMonth ? 'עוד אין רישומים החודש. מי ראשון?' : 'עוד אין רישומים. מי ראשון?'}</p>`}
       </section>`;
+
+    let facts = '';
+    if (state.log.length) {
+      const st = streaks();
+      const lastVisit = state.log.filter(e => e.type === 'visit').sort((a, b) => (b.date + b.ts).localeCompare(a.date + a.ts))[0];
+      const prevStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      const prevPrefix = monthPrefix(prevStart);
+      const cutoff = prevPrefix + '-' + pad(now.getDate());
+      const prevCount = state.log.filter(e => e.date.startsWith(prevPrefix) && e.date <= cutoff).length;
+      const covered = new Set(inMonth.map(e => e.date)).size;
+
+      const byDay = [0, 0, 0, 0, 0, 0, 0];
+      state.log.forEach(e => { if (e.date) byDay[parseYmd(e.date).getDay()]++; });
+      const top = Math.max(...byDay);
+      const best = DAYS.filter((_, i) => byDay[i] === top);
+
+      const tile = (label, value, note) => `<div class="tile"><span>${label}</span><b>${value}</b><small>${note}</small></div>`;
+      facts = `
+      <section class="card">
+        <h2>מידע מעניין</h2>
+        <div class="tiles">
+          ${tile('🔥 הרצף הנוכחי', st.current ? daysText(st.current) : 'אין רצף', st.current ? 'עם שיחה או ביקור כל יום' : 'שיחה אחת היום ומתחילים')}
+          ${tile('🏆 הרצף הארוך ביותר', daysText(st.longest), 'השיא המשפחתי')}
+          ${tile('🏠 הביקור האחרון', lastVisit ? relDay(lastVisit.date) : 'עוד לא היה', lastVisit ? esc(lastVisit.name) : 'מי קופץ אליה?')}
+          ${tile('📅 ימים עם קשר החודש', covered + '/' + now.getDate(), 'מתחילת ' + MONTHS[now.getMonth()])}
+          ${tile('📈 רישומים החודש', inMonth.length, prevCount + ' עד אותו תאריך ב' + MONTHS[prevStart.getMonth()])}
+          ${tile('💛 סך הכול', state.log.length, 'שיחות וביקורים')}
+        </div>
+      </section>
+      <section class="card">
+        <h2>באילו ימים היא הכי שומעת מכם</h2>
+        ${best.length <= 2 ? `<p class="muted">הכי הרבה: יום ${best.join(' ויום ')}</p>` : ''}
+        <div class="cols">
+          ${byDay.map((n, i) => `<div class="col"><b>${n}</b><div class="col-track"><i style="height:${top ? n / top * 100 : 0}%"></i></div><span aria-label="יום ${DAYS[i]}">${DAYS_SHORT[i]}</span></div>`).join('')}
+        </div>
+      </section>`;
+    }
+
+    $app.innerHTML = `
+      ${header('נתונים', '')}
+      ${state.error ? `<div class="demo err">${esc(state.error)}</div>` : ''}
+      ${state.loaded ? podium + facts : '<div class="demo">טוען נתונים…</div>'}
+      ${navBar()}`;
   }
 
   // ---------- חלון רישום ----------
@@ -716,7 +819,7 @@
     const plannedVisits = Object.values(draft.schedule).filter(v => v.visit).length;
 
     $app.innerHTML = `
-      ${header('הגדרות', `<div class="top-actions"><button class="icon-btn" data-act="back" aria-label="חזרה">→</button></div>`)}
+      ${header('הגדרות', '')}
 
       <section class="card">
         <h2>כללי</h2>
@@ -771,6 +874,7 @@
         <button class="btn ghost" data-act="back">ביטול</button>
         <button class="btn primary" data-act="save-settings">שמירת הגדרות</button>
       </div>
+      ${navBar()}
     `;
   }
 
@@ -810,10 +914,8 @@
         navigator.clipboard.writeText(location.origin + location.pathname)
           .then(() => toast('הקישור הועתק'), () => toast('ההעתקה נכשלה'));
         break;
-      case 'settings':
-        // בלי זה אפשר לשמור טופס ריק ולדרוס את ההגדרות של כולם
-        if (!state.fresh) { toast('ההגדרות עוד לא נטענו – נסו שוב בעוד רגע'); break; }
-        draft = null; state.view = 'settings'; render(); window.scrollTo(0, 0); break;
+      case 'go': go(t.dataset.view); break;
+      case 'period': state.period = t.dataset.period; render(); break;
       case 'back': draft = null; state.view = 'home'; render(); window.scrollTo(0, 0); break;
       case 'week-prev': state.weekOffset--; render(); break;
       case 'week-next': if (state.weekOffset < 0) { state.weekOffset++; render(); } break;
@@ -915,6 +1017,7 @@
   // ---------- התחלה ----------
   function start(saved) {
     if (saved && saved.view === 'settings' && saved.draft) { state.view = 'settings'; draft = saved.draft; }
+    if (saved && saved.view === 'stats') state.view = 'stats';
     if (saved && typeof saved.weekOffset === 'number') state.weekOffset = saved.weekOffset;
     render();
     connect();
