@@ -545,8 +545,13 @@
         mutate('add', { entry },
           () => { state.log.push(entry); },
           () => { state.log = state.log.filter(e => e.id !== entry.id); },
-          sheet.type === 'visit' ? 'הביקור נרשם 💛' : 'השיחה נרשמה 💛')
-          .then(ok => { if (ok && !$sheetRoot.classList.contains('open')) openThanks(entry.type); });
+          '')
+          .then(ok => {
+            if (!ok) return;
+            // אם כבר נפתח חלון אחר בזמן השמירה, לא מחליפים אותו
+            if ($sheetRoot.classList.contains('open')) toast(entry.type === 'visit' ? 'הביקור נרשם 💛' : 'השיחה נרשמה 💛');
+            else openThanks(entry.type);
+          });
       }
     };
     $sheetRoot.onchange = (ev) => {
