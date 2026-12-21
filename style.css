@@ -286,3 +286,8 @@ textarea { resize: none; margin-bottom: 16px; }
 @keyframes heart-pop { 0% { transform: scale(0); } 60% { transform: scale(1.25); } 100% { transform: scale(1); } }
 @keyframes heart-beat { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.08); } }
 @media (prefers-reduced-motion: reduce) { .big-heart { animation: none; } }
+
+/* קו המינימום על פס הביקורים */
+.bar.visit { position: relative; }
+.min-mark { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--ink); }
+.meter-note { margin-top: 6px; font-size: .8rem; line-height: 1.4; }

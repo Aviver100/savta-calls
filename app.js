@@ -274,6 +274,12 @@
     return { start, end: addDays(start, 6), days, covered, missed, visits, daysLeft, target: state.settings.visitsPerWeek, isCurrent: offset === 0 };
   }
 
+  function visitsText(w) {
+    const when = w.isCurrent ? 'השבוע' : 'בשבוע הזה';
+    if (!w.visits) return when + ' לא ביקרו בכלל';
+    return when + ' ביקרו ' + (w.visits === 1 ? 'פעם אחת' : w.visits === 2 ? 'פעמיים' : w.visits + ' פעמים');
+  }
+
   function weekStatus(w) {
     const items = [];
     const today = w.days.find(d => d.isToday);
@@ -389,8 +395,9 @@
             <div class="bar"><i style="width:${Math.round(w.covered / 7 * 100)}%"></i></div>
           </div>
           <div class="meter">
-            <div class="meter-top"><span>🏠 ביקורים</span><b>${w.visits}/${w.target}</b></div>
-            <div class="bar visit"><i style="width:${w.target ? Math.min(100, Math.round(w.visits / w.target * 100)) : 100}%"></i></div>
+            <div class="meter-top"><span>🏠 ביקורים</span><b>${w.visits}/7</b></div>
+            <div class="bar visit"><i style="width:${Math.min(100, Math.round(w.visits / 7 * 100))}%"></i>${w.target ? `<span class="min-mark" style="right:${w.target / 7 * 100}%"></span>` : ''}</div>
+            <div class="meter-note">${visitsText(w)}${w.target ? `<br>מינימום: ${w.target} בשבוע` : ''}</div>
           </div>
         </div>
 
