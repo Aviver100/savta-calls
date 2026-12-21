@@ -277,3 +277,12 @@ textarea { resize: none; margin-bottom: 16px; }
   .btn.big { font-size: .95rem; }
   .meters { grid-template-columns: 1fr; }
 }
+
+/* חלון תודה אחרי רישום */
+.thanks { text-align: center; }
+.thanks .btn { display: block; width: 100%; box-sizing: border-box; margin-top: 10px; text-align: center; text-decoration: none; }
+.big-heart { font-size: 96px; line-height: 1.2; animation: heart-pop .7s ease-out, heart-beat 1.4s ease-in-out .7s infinite; }
+.btn.whatsapp { background: #0b7a43; color: #fff; }
+@keyframes heart-pop { 0% { transform: scale(0); } 60% { transform: scale(1.25); } 100% { transform: scale(1); } }
+@keyframes heart-beat { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.08); } }
+@media (prefers-reduced-motion: reduce) { .big-heart { animation: none; } }

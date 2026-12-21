@@ -215,13 +215,16 @@
     else if (action === 'saveSettings') await db.doc('config/settings').set(data.settings);
   }
 
+  // מחזיר true רק אם השמירה הצליחה
   async function mutate(action, data, applyLocal, rollback, okMsg) {
-    if (state.readOnly) { toast('אין לך הרשאת עריכה – בקשו מבעל הדף להזמין אתכם כעורכים'); return; }
+    let ok = false;
+    if (state.readOnly) { toast('אין לך הרשאת עריכה – בקשו מבעל הדף להזמין אתכם כעורכים'); return false; }
     applyLocal();
     render();
     pending++; mutSeq++;
     try {
       await send(action, data);
+      ok = true;
       if (okMsg) toast(okMsg);
     } catch (e) {
       rollback();
@@ -233,6 +236,7 @@
       pending--;
     }
     if (mode === 'api') refresh();
+    return ok;
   }
 
   // ---------- חישובים ----------
@@ -267,7 +271,7 @@
     const missed = elapsed.filter(d => d.callStatus === 'missed').length;
     const visits = days.reduce((n, d) => n + d.visits.length, 0);
     const daysLeft = days.filter(d => d.ds > today).length + (days.some(d => d.isToday) ? 1 : 0);
-    return { start, end: addDays(start, 6), days, elapsed: elapsed.length, covered, missed, visits, daysLeft, target: state.settings.visitsPerWeek, isCurrent: offset === 0 };
+    return { start, end: addDays(start, 6), days, covered, missed, visits, daysLeft, target: state.settings.visitsPerWeek, isCurrent: offset === 0 };
   }
 
   function weekStatus(w) {
@@ -381,8 +385,8 @@
 
         <div class="meters">
           <div class="meter">
-            <div class="meter-top"><span>📞 ימים עם שיחה</span><b>${w.covered}/${w.elapsed || 0}</b></div>
-            <div class="bar"><i style="width:${w.elapsed ? Math.round(w.covered / w.elapsed * 100) : 0}%"></i></div>
+            <div class="meter-top"><span>📞 ימים עם שיחה</span><b>${w.covered}/7</b></div>
+            <div class="bar"><i style="width:${Math.round(w.covered / 7 * 100)}%"></i></div>
           </div>
           <div class="meter">
             <div class="meter-top"><span>🏠 ביקורים</span><b>${w.visits}/${w.target}</b></div>
@@ -504,6 +508,9 @@
   // ---------- חלון רישום ----------
   const $sheetRoot = document.getElementById('sheet-root');
 
+  // מיידי ולא ב-requestAnimationFrame, שעלול לרוץ אחרי closeSheet ולהשאיר חלון ריק "פתוח"
+  function revealSheet() { void $sheetRoot.offsetWidth; $sheetRoot.classList.add('open'); }
+
   function openLogSheet(type, dateStr) {
     const s = state.settings;
     const date = dateStr || todayStr();
@@ -549,7 +556,7 @@
             <button class="btn primary" data-save ${sheet.name ? '' : 'disabled'}>שמירה ✓</button>
           </div>
         </div>`;
-      requestAnimationFrame(() => $sheetRoot.classList.add('open'));
+      revealSheet();
     }
 
     $sheetRoot.onclick = (ev) => {
@@ -568,7 +575,8 @@
         mutate('add', { entry },
           () => { state.log.push(entry); },
           () => { state.log = state.log.filter(e => e.id !== entry.id); },
-          sheet.type === 'visit' ? 'הביקור נרשם 💛' : 'השיחה נרשמה 💛');
+          sheet.type === 'visit' ? 'הביקור נרשם 💛' : 'השיחה נרשמה 💛')
+          .then(ok => { if (ok && !$sheetRoot.classList.contains('open')) openThanks(entry.type); });
       }
     };
     $sheetRoot.onchange = (ev) => {
@@ -576,6 +584,23 @@
     };
     function keepNote() { const n = document.getElementById('note'); if (n) sheet.note = n.value; }
     draw();
+  }
+
+  function openThanks(type) {
+    const g = state.settings.grandmaName;
+    const text = (type === 'visit' ? 'ביקרתי את ' : 'דיברתי עם ') + g + ', ומה איתכם?';
+    $sheetRoot.innerHTML = `
+      <div class="backdrop" data-close></div>
+      <div class="sheet thanks" role="dialog" aria-modal="true" aria-labelledby="thanks-title">
+        <div class="grab"></div>
+        <div class="big-heart" aria-hidden="true">❤️</div>
+        <h2 id="thanks-title">שימחת את ${esc(g)}</h2>
+        <a class="btn whatsapp" href="https://wa.me/?text=${encodeURIComponent(text)}" target="_blank" rel="noopener">שיתוף בוואטסאפ</a>
+        <button class="btn ghost" data-close>סגירה</button>
+      </div>`;
+    revealSheet();
+    $sheetRoot.onchange = null;
+    $sheetRoot.onclick = (ev) => { if (ev.target.closest('[data-close]')) closeSheet(); };
   }
 
   function closeSheet() {
@@ -604,7 +629,7 @@
           ${d.ds <= todayStr() ? `<button class="btn primary" data-add>+ הוספת רישום</button>` : ''}
         </div>
       </div>`;
-    requestAnimationFrame(() => $sheetRoot.classList.add('open'));
+    revealSheet();
     $sheetRoot.onchange = null;
     $sheetRoot.onclick = (ev) => {
       const t = ev.target.closest('button, [data-close]');
@@ -816,7 +841,7 @@
             <button class="btn danger" data-ok>${esc(okLabel)}</button>
           </div>
         </div>`;
-      requestAnimationFrame(() => $sheetRoot.classList.add('open'));
+      revealSheet();
       $sheetRoot.onchange = null;
       $sheetRoot.onclick = (ev) => {
         const t = ev.target.closest('button, [data-close]');
