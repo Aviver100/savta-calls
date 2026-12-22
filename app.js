@@ -517,6 +517,7 @@
           <button class="btn big call" data-act="log" data-type="call">📞 דיברתי איתה</button>
           <button class="btn big visit" data-act="log" data-type="visit">🏠 ביקרתי</button>
         </div>
+        <a class="btn whatsapp wide ask-share" href="${askShareUrl()}" target="_blank" rel="noopener">❤️ מישהו דיבר עם ${esc(s.grandmaName)} היום? – שתפו בקבוצה</a>
       </section>` : ''}
 
       ${state.loaded ? renderPlans() : ''}
@@ -1048,6 +1049,15 @@
     return (type === 'visit' ? 'ביקרתי את ' : 'דיברתי עם ') + g + ', ומה איתכם?'
       + (phone ? '\nאולי תחייגו גם?\n' + phone : '')
       + '\n\n' + location.origin + location.pathname;
+  }
+
+  // כפתור "מישהו דיבר היום?" – הקישור לדף ask/ כדי שבוואטסאפ תופיע התצוגה המקדימה עם הלב
+  function askShareUrl() {
+    const { grandmaName: g, grandmaPhone: phone } = state.settings;
+    const text = '❤️ מישהו דיבר עם ' + g + ' היום?'
+      + (phone ? '\nאם לא – זה הזמן להתקשר:\n' + phone : '')
+      + '\n\n' + location.origin + location.pathname.replace(/[^/]*$/, '') + 'ask/';
+    return 'https://wa.me/?text=' + encodeURIComponent(text);
   }
 
   function openThanks(type) {

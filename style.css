@@ -337,3 +337,4 @@ textarea { resize: none; margin-bottom: 16px; }
 .btn.wide { width: 100%; }
 .plan-alt { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; background: var(--bg); border-radius: 12px; padding: 8px 10px; font-size: .92rem; }
 .plan-alt > span { flex: 1 1 60%; }
+.ask-share { display: block; margin-top: 10px; text-align: center; text-decoration: none; }
