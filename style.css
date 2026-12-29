@@ -319,6 +319,15 @@ textarea { resize: none; margin-bottom: 16px; }
 .tile { background: var(--bg); border-radius: 14px; padding: 12px; display: grid; gap: 2px; align-content: start; }
 .tile span, .tile small { font-size: .8rem; color: #6B6159; }
 .tile b { font-size: 1.3rem; }
+.recs { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+.rec { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: center; gap: 12px; background: var(--bg); border-radius: 16px; padding: 10px 12px; }
+.rec-ico { width: 44px; height: 44px; border-radius: 50%; background: #fff; display: grid; place-items: center; font-size: 1.3rem; }
+.rec-body { display: grid; min-width: 0; }
+.rec-body small { font-size: .8rem; color: #6B6159; }
+.rec-body b { font-size: 1.05rem; overflow-wrap: anywhere; }
+.rec-num { display: grid; justify-items: center; line-height: 1.1; }
+.rec-num b { font-size: 1.5rem; color: #8A3B18; }
+.rec-num small { font-size: .75rem; color: #6B6159; white-space: nowrap; }
 .cols { display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px; text-align: center; }
 .col b { font-size: .9rem; }
 .col-track { height: 90px; display: flex; align-items: flex-end; justify-content: center; border-bottom: 1px solid var(--line); margin: 4px 0; }

@@ -854,6 +854,53 @@
     return { current, longest };
   }
 
+  /** הרצף האישי הארוך ביותר: כמה ימים רצופים כל אחד רשם שיחה או ביקור. */
+  function personStreaks(entries) {
+    const by = new Map();
+    entries.forEach(e => {
+      if (!e.date || !e.name) return;
+      if (!by.has(e.name)) by.set(e.name, new Set());
+      by.get(e.name).add(e.date);
+    });
+    return [...by].map(([name, dates]) => {
+      let best = 0, run = 0, prev = '';
+      [...dates].sort().forEach(d => {
+        run = prev && ymd(addDays(parseYmd(prev), 1)) === d ? run + 1 : 1;
+        best = Math.max(best, run);
+        prev = d;
+      });
+      return { name, n: best };
+    });
+  }
+
+  function joinNames(names) {
+    const n = names.map(esc);
+    return n.length < 2 ? n.join('') : n.slice(0, -1).join(', ') + ' ו' + n[n.length - 1];
+  }
+
+  /** כרטיס השיאנים: מי הכי מתקשר, מי הכי מבקר, ומי מחזיק את הרצף האישי הארוך. תיקו מציג את כולם. */
+  function renderRecords(rows, entries, title) {
+    const rec = (icon, label, list, unit) => {
+      const top = Math.max(0, ...list.map(x => x.n));
+      const names = top ? list.filter(x => x.n === top).map(x => x.name) : [];
+      return `
+        <li class="rec">
+          <span class="rec-ico" aria-hidden="true">${icon}</span>
+          <div class="rec-body"><small>${label}</small><b>${names.length ? joinNames(names) : 'עוד אין'}</b></div>
+          ${top ? `<span class="rec-num"><b>${top}</b><small>${unit(top)}</small></span>` : ''}
+        </li>`;
+    };
+    return `
+      <section class="card">
+        <h2>🏆 ${title}</h2>
+        <ul class="recs">
+          ${rec('📞', 'הכי הרבה שיחות', rows.map(x => ({ name: x.name, n: x.call })), n => n === 1 ? 'שיחה' : 'שיחות')}
+          ${rec('🏠', 'הכי הרבה ביקורים', rows.map(x => ({ name: x.name, n: x.visit })), n => n === 1 ? 'ביקור' : 'ביקורים')}
+          ${rec('🔥', 'הרצף האישי הארוך', personStreaks(entries), n => n === 1 ? 'יום' : 'ימים ברצף')}
+        </ul>
+      </section>`;
+  }
+
   function renderStatsPage() {
     const now = new Date();
     const month = monthPrefix(now);
@@ -927,7 +974,7 @@
     $app.innerHTML = `
       ${header('נתונים', '')}
       ${state.error ? `<div class="demo err">${esc(state.error)}</div>` : ''}
-      ${state.loaded ? podium + facts : '<div class="demo">טוען נתונים…</div>'}
+      ${state.loaded ? podium + (entries.length ? renderRecords(rows, entries, isMonth ? 'השיאנים של ' + MONTHS[now.getMonth()] : 'שיאני כל הזמן') : '') + facts : '<div class="demo">טוען נתונים…</div>'}
       ${navBar()}`;
   }
 
